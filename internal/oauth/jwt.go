@@ -14,8 +14,9 @@ const tokenType = "at+jwt"
 // AccessClaims is the RFC 9068 payload. sub is the client ID; there is no resource owner.
 type AccessClaims struct {
 	jwt.RegisteredClaims
-	ClientID string `json:"client_id"`
-	Scope    string `json:"scope"`
+	ClientID string   `json:"client_id"`
+	Scope    string   `json:"scope"`
+	Roles    []string `json:"roles,omitempty"`
 }
 
 func signAccessToken(key *keys.Key, claims AccessClaims) (string, error) {

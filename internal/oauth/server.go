@@ -166,6 +166,7 @@ func (s *AS) handleToken(w http.ResponseWriter, r *http.Request) {
 		},
 		ClientID: client.ID,
 		Scope:    scope,
+		Roles:    decision.Roles,
 	}
 	raw, err := signAccessToken(s.keys.Active(), claims)
 	if err != nil {
@@ -202,7 +203,7 @@ func (s *AS) handleIntrospect(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"active": false})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	out := map[string]any{
 		"active":     true,
 		"scope":      claims.Scope,
 		"client_id":  claims.ClientID,
@@ -214,7 +215,11 @@ func (s *AS) handleIntrospect(w http.ResponseWriter, r *http.Request) {
 		"aud":        s.server.Audience,
 		"iss":        claims.Issuer,
 		"jti":        claims.ID,
-	})
+	}
+	if len(claims.Roles) > 0 {
+		out["roles"] = claims.Roles
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *AS) handleRevoke(w http.ResponseWriter, r *http.Request) {

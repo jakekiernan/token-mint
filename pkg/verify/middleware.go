@@ -45,6 +45,26 @@ func (v *Verifier) RequireScopes(scopes ...string) func(http.Handler) http.Handl
 	}
 }
 
+func (v *Verifier) RequireRoles(roles ...string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return v.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			claims, _ := ClaimsFromContext(r.Context())
+			if !HasAnyRole(claims, roles...) {
+				forbiddenRole(w)
+				return
+			}
+			next.ServeHTTP(w, r)
+		}))
+	}
+}
+
+func forbiddenRole(w http.ResponseWriter) {
+	w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_role"`)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusForbidden)
+	_, _ = w.Write([]byte(`{"error":"insufficient_role"}`))
+}
+
 func bearer(h string) (string, bool) {
 	const prefix = "Bearer "
 	if len(h) < len(prefix) || !strings.EqualFold(h[:len(prefix)], prefix) {

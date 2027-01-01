@@ -35,6 +35,7 @@ type Claims struct {
 	ClientID  string
 	Scope     string
 	Scopes    []string
+	Roles     []string
 }
 
 type Config struct {
@@ -64,8 +65,9 @@ type cachedKey struct {
 
 type accessClaims struct {
 	jwt.RegisteredClaims
-	ClientID string `json:"client_id"`
-	Scope    string `json:"scope"`
+	ClientID string   `json:"client_id"`
+	Scope    string   `json:"scope"`
+	Roles    []string `json:"roles"`
 }
 
 func New(cfg Config) (*Verifier, error) {
@@ -146,6 +148,7 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (*Claims, error) {
 		ClientID: payload.ClientID,
 		Scope:    payload.Scope,
 		Scopes:   strings.Fields(payload.Scope),
+		Roles:    append([]string(nil), payload.Roles...),
 	}
 	if payload.ExpiresAt != nil {
 		out.ExpiresAt = payload.ExpiresAt.Time
@@ -335,4 +338,25 @@ func HasAll(claims *Claims, required ...string) bool {
 		}
 	}
 	return true
+}
+
+func HasRole(claims *Claims, role string) bool {
+	if claims == nil {
+		return false
+	}
+	for _, r := range claims.Roles {
+		if r == role {
+			return true
+		}
+	}
+	return false
+}
+
+func HasAnyRole(claims *Claims, required ...string) bool {
+	for _, role := range required {
+		if HasRole(claims, role) {
+			return true
+		}
+	}
+	return false
 }

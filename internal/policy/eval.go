@@ -10,6 +10,7 @@ import (
 type Decision struct {
 	Allowed bool
 	Scopes  []string
+	Roles   []string
 	Reason  string
 	Code    string
 }
@@ -17,9 +18,15 @@ type Decision struct {
 // Evaluate applies access policies for client_credentials.
 // An empty requested scope grants the first matching rule's scopes.
 // A requested scope outside that rule is invalid_scope; it is not dropped.
+// A client with assigned roles uses the role path; a config with no roles
+// stays on the policy path.
 func Evaluate(server *config.Server, clientID, grantType, requested string) Decision {
 	if grantType != config.GrantClientCreds {
 		return Decision{Code: "unsupported_grant_type", Reason: "grant_type must be client_credentials"}
+	}
+
+	if client := server.ClientByID(clientID); client != nil && len(client.Roles) > 0 {
+		return evaluateRoles(server, client, requested)
 	}
 
 	policies := matchingPolicies(server, clientID)
@@ -62,6 +69,32 @@ func Evaluate(server *config.Server, clientID, grantType, requested string) Deci
 		return Decision{Code: "invalid_scope", Reason: "requested scope is not permitted by access policy"}
 	}
 	return Decision{Code: "invalid_scope", Reason: "no matching access policy rule"}
+}
+
+func evaluateRoles(server *config.Server, client *config.Client, requested string) Decision {
+	allowed, err := server.ScopesForRoles(client.Roles)
+	if err != nil || len(allowed) == 0 {
+		return Decision{Code: "unauthorized_client", Reason: "client roles could not be resolved"}
+	}
+
+	want := parseScopes(requested)
+	catalog := map[string]struct{}{}
+	for _, name := range server.ScopeNames() {
+		catalog[name] = struct{}{}
+	}
+	for _, sc := range want {
+		if _, ok := catalog[sc]; !ok {
+			return Decision{Code: "invalid_scope", Reason: "requested scope is not defined on this authorization server"}
+		}
+	}
+	roles := unique(client.Roles)
+	if len(want) == 0 {
+		return Decision{Allowed: true, Scopes: allowed, Roles: roles}
+	}
+	if subset(want, allowed) {
+		return Decision{Allowed: true, Scopes: want, Roles: roles}
+	}
+	return Decision{Code: "invalid_scope", Reason: "requested scope is not permitted by assigned roles"}
 }
 
 func matchingPolicies(server *config.Server, clientID string) []config.Policy {
