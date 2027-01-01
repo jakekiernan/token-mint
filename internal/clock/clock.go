@@ -2,24 +2,15 @@ package clock
 
 import "time"
 
-// Clock supplies the current time. Tests inject a fake clock.
+// Clock is the time source. Tests replace it to expire tokens.
 type Clock interface {
 	Now() time.Time
 }
 
-// Real uses the system clock.
 type Real struct{}
 
 func (Real) Now() time.Time { return time.Now() }
 
-// Fixed returns a constant instant. Useful in tests.
-type Fixed struct {
-	T time.Time
-}
-
-func (f Fixed) Now() time.Time { return f.T }
-
-// Adjustable is a mutable clock for tests that need to expire tokens.
 type Adjustable struct {
 	T time.Time
 }

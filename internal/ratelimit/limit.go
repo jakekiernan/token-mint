@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// Limiter is a simple fixed-window counter keyed by client address.
+// Limiter is a fixed-window counter. A nil limiter allows every request.
 type Limiter struct {
 	mu     sync.Mutex
 	window time.Duration

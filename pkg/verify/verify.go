@@ -37,7 +37,6 @@ type Claims struct {
 	Scopes    []string
 }
 
-// Config controls offline JWT verification.
 type Config struct {
 	Issuer            string
 	Audience          string
@@ -49,7 +48,7 @@ type Config struct {
 	Now               func() time.Time
 }
 
-// Verifier validates access tokens using a remote JWKS.
+// Verifier checks RFC 9068 tokens against a JWKS. It pins alg, iss, and aud.
 type Verifier struct {
 	cfg     Config
 	client  *http.Client
@@ -69,7 +68,6 @@ type accessClaims struct {
 	Scope    string `json:"scope"`
 }
 
-// New constructs a Verifier. JWKS is fetched lazily on first use.
 func New(cfg Config) (*Verifier, error) {
 	if cfg.Issuer == "" || cfg.Audience == "" || cfg.JWKSURL == "" {
 		return nil, fmt.Errorf("issuer, audience, and jwks URL are required")
@@ -103,7 +101,6 @@ func New(cfg Config) (*Verifier, error) {
 	return &Verifier{cfg: cfg, client: client, keys: map[string]cachedKey{}}, nil
 }
 
-// Verify parses and validates raw as an access token for this verifier's issuer and audience.
 func (v *Verifier) Verify(ctx context.Context, raw string) (*Claims, error) {
 	parser := jwt.NewParser(
 		jwt.WithValidMethods(v.cfg.AllowedAlgs),
@@ -114,7 +111,7 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (*Claims, error) {
 		jwt.WithTimeFunc(v.cfg.Now),
 	)
 	payload := &accessClaims{}
-	tok, err := parser.ParseWithClaims(raw, payload, func(t *jwt.Token) (any, error) {
+	_, err := parser.ParseWithClaims(raw, payload, func(t *jwt.Token) (any, error) {
 		typ, _ := t.Header["typ"].(string)
 		if typ != "at+jwt" && typ != "application/at+jwt" {
 			return nil, fmt.Errorf("unexpected typ")
@@ -134,9 +131,6 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (*Claims, error) {
 	})
 	if err != nil {
 		return nil, err
-	}
-	if !tok.Valid {
-		return nil, fmt.Errorf("invalid token")
 	}
 	if payload.ClientID == "" || payload.ID == "" || payload.Subject == "" || payload.IssuedAt == nil {
 		return nil, fmt.Errorf("missing required claims")
@@ -165,6 +159,8 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (*Claims, error) {
 	return out, nil
 }
 
+// JWKS is cached so a retired kid disappears after rotation. The minimum
+// refresh interval stops unknown-kid traffic from stampeding the mint.
 const (
 	jwksTTL        = 5 * time.Minute
 	jwksMinRefresh = 5 * time.Second
@@ -325,7 +321,6 @@ func isLoopback(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// HasAll reports whether claims include every required scope.
 func HasAll(claims *Claims, required ...string) bool {
 	if claims == nil {
 		return false

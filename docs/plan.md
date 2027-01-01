@@ -2,7 +2,7 @@
 
 `token-mint` is a Go authorization server modeled on Okta custom authorization servers. API clients obtain scoped JWT access tokens with the OAuth 2.0 client credentials grant. Protected APIs verify those tokens and enforce scopes locally.
 
-This document is the design contract for the first implementation. Later PRs may refine details; they should not silently drop a security control listed here.
+This is the design record. Later changes should not drop a control listed here without saying so.
 
 ## Goals
 
@@ -151,13 +151,13 @@ Example payload (synthetic):
 
 - Each authorization server has its own signing keys. Compromise of one server’s key does not mint tokens for another issuer.
 - Default algorithm is ES256 (P-256). RS256 (2048-bit) is available when a consumer requires RSA.
-- `kid` is a SHA-256 thumbprint of the public JWK (RFC 7638), truncated for readability but unique per key.
+- `kid` is the RFC 7638 SHA-256 thumbprint of the public JWK.
 - JWKS (`GET /oauth2/{as}/v1/keys`) publishes public keys only: `kty`, `kid`, `use=sig`, `alg`, and the public parameters.
 - On first start, the mint generates an active signing key if none exists.
 - Rotation (`POST` on the admin API): generate a new active key, mark the previous key retired, keep publishing the retired public key until `retired_at + max_ttl + clock_skew`. After that window the retired key is removed from JWKS and deleted from disk.
 - Verification accepts any currently published `kid` for that issuer. Signing always uses the active key.
 - Private key files are written with mode `0600`. The data directory is `0700`.
-- Demo and tests generate keys locally. No committed private keys.
+- The mint generates signing keys on first start. The committed `testdata` keypair is only for the demo `orders-svc` client.
 
 ## Client authentication and secret storage
 
@@ -261,16 +261,6 @@ Residual risks accepted for v1:
 - `go vet` and `golangci-lint` clean.
 - `make demo` runs mint + resource API offline and exercises allow/deny paths.
 - GitHub Actions: `go test`, `go vet`, `golangci-lint`, Docker build. Actions pinned by full commit SHA. Workflow `permissions: contents: read`.
-
-## Milestones
-
-1. **Plan** — this document, license, repository layout.
-2. **Mint core** — config load, key manager, client credentials, JWT issuance, JWKS, metadata.
-3. **Client auth** — secret hash, basic/post, `private_key_jwt`.
-4. **Policy** — multi-server scopes and access rules.
-5. **Lifecycle** — introspection, revocation, key rotation.
-6. **Consumers** — `pkg/verify`, sample resource API, admin API.
-7. **Ship** — tests, demo, README, Dockerfile, CI.
 
 ## Deferred work
 

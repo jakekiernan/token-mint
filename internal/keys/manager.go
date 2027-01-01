@@ -24,7 +24,6 @@ import (
 
 const rsaBits = 2048
 
-// Record is a persisted signing key. PrivatePEM is never published.
 type Record struct {
 	KID        string     `json:"kid"`
 	Alg        string     `json:"alg"`
@@ -38,7 +37,6 @@ type fileState struct {
 	Keys      []Record `json:"keys"`
 }
 
-// Key is a loaded signing key.
 type Key struct {
 	KID       string
 	Alg       string
@@ -48,7 +46,8 @@ type Key struct {
 	Public    crypto.PublicKey
 }
 
-// Manager owns signing keys for one authorization server.
+// Manager holds one authorization server's signing keys.
+// Retired public keys stay published until retain elapses so live tokens still verify.
 type Manager struct {
 	mu     sync.RWMutex
 	dir    string
@@ -99,7 +98,6 @@ func (m *Manager) Published() []*Key {
 	return out
 }
 
-// Rotate generates a new active key and retires the previous one.
 func (m *Manager) Rotate() (*Key, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -328,7 +326,6 @@ func thumbprint(pub crypto.PublicKey, alg string) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(sum[:]), nil
 }
 
-// ParsePublicPEM loads an ECDSA or RSA public key from PEM.
 func ParsePublicPEM(pemBytes []byte) (crypto.PublicKey, string, error) {
 	block, _ := pem.Decode(pemBytes)
 	if block == nil {
@@ -348,7 +345,6 @@ func ParsePublicPEM(pemBytes []byte) (crypto.PublicKey, string, error) {
 	}
 }
 
-// MarshalPublicPEM encodes a public key as PKIX PEM.
 func MarshalPublicPEM(pub crypto.PublicKey) ([]byte, error) {
 	der, err := x509.MarshalPKIXPublicKey(pub)
 	if err != nil {

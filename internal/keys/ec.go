@@ -6,7 +6,6 @@ import (
 	"fmt"
 )
 
-// P256XY returns the 32-byte affine coordinates of a P-256 public key.
 func P256XY(pub *ecdsa.PublicKey) (x, y []byte, err error) {
 	raw, err := pub.Bytes()
 	if err != nil {
@@ -18,7 +17,6 @@ func P256XY(pub *ecdsa.PublicKey) (x, y []byte, err error) {
 	return raw[1:33], raw[33:65], nil
 }
 
-// ParseP256 builds a P-256 public key from JWK coordinates.
 func ParseP256(x, y []byte) (*ecdsa.PublicKey, error) {
 	if len(x) == 0 || len(y) == 0 || len(x) > 32 || len(y) > 32 {
 		return nil, fmt.Errorf("invalid P-256 coordinate length")

@@ -23,10 +23,10 @@ func TestRotateKeepsRetiredKeyUntilRetainWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	if m.Active().KID == first {
-		t.Fatal("expected a new active kid")
+		t.Fatal("kid unchanged")
 	}
 	if m.Lookup(first) == nil {
-		t.Fatal("retired key should remain published")
+		t.Fatal("retired key dropped too early")
 	}
 	raw, err := m.JWKS()
 	if err != nil {

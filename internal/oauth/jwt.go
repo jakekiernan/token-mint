@@ -11,7 +11,7 @@ import (
 
 const tokenType = "at+jwt"
 
-// AccessClaims is an RFC 9068 access token payload.
+// AccessClaims is the RFC 9068 payload. sub is the client ID; there is no resource owner.
 type AccessClaims struct {
 	jwt.RegisteredClaims
 	ClientID string `json:"client_id"`
@@ -39,7 +39,7 @@ func parseAccessToken(raw string, lookup func(kid string) *keys.Key, issuer, aud
 		jwt.WithTimeFunc(func() time.Time { return now }),
 	)
 	claims := &AccessClaims{}
-	tok, err := parser.ParseWithClaims(raw, claims, func(t *jwt.Token) (any, error) {
+	_, err := parser.ParseWithClaims(raw, claims, func(t *jwt.Token) (any, error) {
 		typ, _ := t.Header["typ"].(string)
 		if typ != tokenType && typ != "application/at+jwt" {
 			return nil, fmt.Errorf("unexpected typ")
@@ -59,9 +59,6 @@ func parseAccessToken(raw string, lookup func(kid string) *keys.Key, issuer, aud
 	})
 	if err != nil {
 		return nil, err
-	}
-	if !tok.Valid {
-		return nil, fmt.Errorf("invalid token")
 	}
 	if claims.ClientID == "" || claims.ID == "" || claims.Subject == "" || claims.IssuedAt == nil {
 		return nil, fmt.Errorf("missing required claims")
@@ -91,7 +88,7 @@ func parseAssertion(raw string, pub crypto.PublicKey, alg, clientID string, audi
 		jwt.WithLeeway(30*time.Second),
 	)
 	claims := &jwt.RegisteredClaims{}
-	tok, err := parser.ParseWithClaims(raw, claims, func(t *jwt.Token) (any, error) {
+	_, err := parser.ParseWithClaims(raw, claims, func(t *jwt.Token) (any, error) {
 		if t.Method.Alg() != alg {
 			return nil, fmt.Errorf("unexpected assertion alg")
 		}
@@ -99,9 +96,6 @@ func parseAssertion(raw string, pub crypto.PublicKey, alg, clientID string, audi
 	})
 	if err != nil {
 		return nil, err
-	}
-	if !tok.Valid {
-		return nil, fmt.Errorf("invalid assertion")
 	}
 	if claims.Issuer != clientID || claims.Subject != clientID {
 		return nil, fmt.Errorf("assertion iss/sub must equal client_id")

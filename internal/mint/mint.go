@@ -16,7 +16,6 @@ import (
 	"github.com/jakekiernan/token-mint/internal/secret"
 )
 
-// Runtime is a fully wired mint process.
 type Runtime struct {
 	Config     *config.Config
 	Servers    map[string]*oauth.AS
