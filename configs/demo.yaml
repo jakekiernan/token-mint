@@ -18,6 +18,33 @@ authorization_servers:
         description: Create orders
       - name: orders:admin
         description: Read order statistics
+      - name: inventory:read
+        description: Read inventory
+      - name: inventory:write
+        description: Update inventory
+      - name: refunds:read
+        description: Read refunds
+      - name: refunds:write
+        description: Create refunds
+      - name: reports:read
+        description: Read reports
+      - name: audit:read
+        description: Read the audit log
+      - name: users:admin
+        description: Administer store users
+    roles:
+      - name: viewer
+        scopes: [orders:read, inventory:read, refunds:read]
+      - name: editor
+        scopes: [orders:read, orders:write, inventory:read, inventory:write, refunds:read, refunds:write]
+      - name: admin
+        scopes: [orders:read, orders:write, orders:admin, inventory:read, inventory:write, refunds:read, refunds:write, reports:read, audit:read, users:admin]
+      - name: auditor
+        scopes: [reports:read, audit:read]
+      - name: billing-service
+        scopes: [orders:read, refunds:read, refunds:write]
+      - name: inventory-sync
+        scopes: [inventory:read, inventory:write]
     clients:
       - id: orders-reader
         token_endpoint_auth_method: client_secret_basic
@@ -36,6 +63,30 @@ authorization_servers:
           MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmkZIsQg7+gzZCTW6Hx9xNYCfLXbi
           IEjE+PFrCsyA6MLnNBOnfY3ZMiDRaWKEPa+59azkKe2qS6oHPFdlrB8caQ==
           -----END PUBLIC KEY-----
+      - id: store-viewer
+        token_endpoint_auth_method: client_secret_basic
+        client_secret: store-viewer-secret
+        roles: [viewer]
+      - id: store-editor
+        token_endpoint_auth_method: client_secret_basic
+        client_secret: store-editor-secret
+        roles: [editor]
+      - id: store-admin
+        token_endpoint_auth_method: client_secret_basic
+        client_secret: store-admin-secret
+        roles: [admin]
+      - id: store-auditor
+        token_endpoint_auth_method: client_secret_basic
+        client_secret: store-auditor-secret
+        roles: [auditor]
+      - id: billing-service
+        token_endpoint_auth_method: client_secret_basic
+        client_secret: billing-service-secret
+        roles: [billing-service]
+      - id: inventory-sync
+        token_endpoint_auth_method: client_secret_basic
+        client_secret: inventory-sync-secret
+        roles: [inventory-sync]
     policies:
       - name: readers
         priority: 1

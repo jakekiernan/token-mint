@@ -11,8 +11,8 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/mint ./
 FROM gcr.io/distroless/static-debian12:nonroot
 WORKDIR /app
 COPY --from=build /out/mint /out/resource /app/
-COPY configs/demo.yaml /app/configs/demo.yaml
+COPY configs/docker-demo.yaml /app/configs/docker-demo.yaml
 USER nonroot:nonroot
 EXPOSE 8080 8081
 ENTRYPOINT ["/app/mint"]
-CMD ["-config", "/app/configs/demo.yaml"]
+CMD ["-config", "/app/configs/docker-demo.yaml"]

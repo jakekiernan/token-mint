@@ -1,0 +1,133 @@
+# Demo-only container config. Binds 0.0.0.0 so published ports work.
+# Not for host processes; configs/demo.yaml stays on loopback.
+listen: "0.0.0.0:8080"
+admin_listen: "127.0.0.1:9090"
+data_dir: "/tmp/token-mint"
+public_url: "http://127.0.0.1:8080"
+fast_hash: false
+
+authorization_servers:
+  - id: default
+    issuer: "http://127.0.0.1:8080/oauth2/default"
+    audience: "api://orders"
+    signing_alg: ES256
+    access_token_ttl: 5m
+    scopes:
+      - name: orders:read
+        description: Read orders
+      - name: orders:write
+        description: Create orders
+      - name: orders:admin
+        description: Read order statistics
+      - name: inventory:read
+        description: Read inventory
+      - name: inventory:write
+        description: Update inventory
+      - name: refunds:read
+        description: Read refunds
+      - name: refunds:write
+        description: Create refunds
+      - name: reports:read
+        description: Read reports
+      - name: audit:read
+        description: Read the audit log
+      - name: users:admin
+        description: Administer store users
+    roles:
+      - name: viewer
+        scopes: [orders:read, inventory:read, refunds:read]
+      - name: editor
+        scopes: [orders:read, orders:write, inventory:read, inventory:write, refunds:read, refunds:write]
+      - name: admin
+        scopes: [orders:read, orders:write, orders:admin, inventory:read, inventory:write, refunds:read, refunds:write, reports:read, audit:read, users:admin]
+      - name: auditor
+        scopes: [reports:read, audit:read]
+      - name: billing-service
+        scopes: [orders:read, refunds:read, refunds:write]
+      - name: inventory-sync
+        scopes: [inventory:read, inventory:write]
+    clients:
+      - id: orders-reader
+        token_endpoint_auth_method: client_secret_basic
+        client_secret: orders-reader-secret
+      - id: orders-writer
+        token_endpoint_auth_method: client_secret_post
+        client_secret: orders-writer-secret
+      - id: orders-unassigned
+        token_endpoint_auth_method: client_secret_basic
+        client_secret: orders-unassigned-secret
+      - id: orders-svc
+        token_endpoint_auth_method: private_key_jwt
+        assertion_alg: ES256
+        public_key_pem: |
+          -----BEGIN PUBLIC KEY-----
+          MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmkZIsQg7+gzZCTW6Hx9xNYCfLXbi
+          IEjE+PFrCsyA6MLnNBOnfY3ZMiDRaWKEPa+59azkKe2qS6oHPFdlrB8caQ==
+          -----END PUBLIC KEY-----
+      - id: store-viewer
+        token_endpoint_auth_method: client_secret_basic
+        client_secret: store-viewer-secret
+        roles: [viewer]
+      - id: store-editor
+        token_endpoint_auth_method: client_secret_basic
+        client_secret: store-editor-secret
+        roles: [editor]
+      - id: store-admin
+        token_endpoint_auth_method: client_secret_basic
+        client_secret: store-admin-secret
+        roles: [admin]
+      - id: store-auditor
+        token_endpoint_auth_method: client_secret_basic
+        client_secret: store-auditor-secret
+        roles: [auditor]
+      - id: billing-service
+        token_endpoint_auth_method: client_secret_basic
+        client_secret: billing-service-secret
+        roles: [billing-service]
+      - id: inventory-sync
+        token_endpoint_auth_method: client_secret_basic
+        client_secret: inventory-sync-secret
+        roles: [inventory-sync]
+    policies:
+      - name: readers
+        priority: 1
+        clients: [orders-reader]
+        rules:
+          - name: read
+            grant_types: [client_credentials]
+            scopes: [orders:read]
+      - name: writers
+        priority: 1
+        clients: [orders-writer]
+        rules:
+          - name: write
+            grant_types: [client_credentials]
+            scopes: [orders:read, orders:write]
+      - name: service
+        priority: 1
+        clients: [orders-svc]
+        rules:
+          - name: admin
+            grant_types: [client_credentials]
+            scopes: [orders:read, orders:write, orders:admin]
+
+  - id: inventory
+    issuer: "http://127.0.0.1:8080/oauth2/inventory"
+    audience: "api://inventory"
+    signing_alg: ES256
+    access_token_ttl: 5m
+    scopes:
+      - name: inventory:read
+        description: Read inventory
+    clients:
+      - id: inventory-reader
+        token_endpoint_auth_method: client_secret_basic
+        client_secret: inventory-reader-secret
+    policies:
+      - name: inventory-clients
+        priority: 1
+        clients: [inventory-reader]
+        rules:
+          - name: read
+            grant_types: [client_credentials]
+            scopes: [inventory:read]

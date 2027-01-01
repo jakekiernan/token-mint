@@ -78,6 +78,48 @@ func setup(t *testing.T) *env {
 	return &env{cfg: cfg, rt: rt, mint: srv, svcKey: priv, clk: clk}
 }
 
+func setupRoles(t *testing.T) *env {
+	t.Helper()
+	clk := &clock.Adjustable{T: time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)}
+	cfg := &config.Config{
+		Listen:   "127.0.0.1:0",
+		DataDir:  t.TempDir(),
+		FastHash: true,
+		Servers: []config.Server{{
+			ID:             "default",
+			Issuer:         "http://mint.test/oauth2/default",
+			Audience:       "api://orders",
+			SigningAlg:     config.AlgES256,
+			AccessTokenTTL: config.Duration(5 * time.Minute),
+			Scopes: []config.Scope{
+				{Name: "orders:read"},
+				{Name: "orders:write"},
+				{Name: "inventory:read"},
+			},
+			Roles: []config.Role{
+				{Name: "viewer", Scopes: []string{"orders:read", "inventory:read"}},
+			},
+			Clients: []config.Client{
+				{ID: "store-viewer", TokenEndpointAuthMethod: config.AuthBasic, ClientSecret: "store-viewer-secret", Roles: []string{"viewer"}},
+				{ID: "orders-reader", TokenEndpointAuthMethod: config.AuthBasic, ClientSecret: "orders-reader-secret"},
+			},
+			Policies: []config.Policy{
+				{Name: "readers", Priority: 1, Clients: []string{"orders-reader"}, Rules: []config.Rule{{GrantTypes: []string{config.GrantClientCreds}, Scopes: []string{"orders:read"}}}},
+			},
+		}},
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	rt, err := mint.Build(cfg, mint.Options{Clock: clk, HashParams: secret.FastParams()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(rt.Public)
+	t.Cleanup(srv.Close)
+	return &env{cfg: cfg, rt: rt, mint: srv, clk: clk}
+}
+
 func TestClientCredentialsBasicAndScopes(t *testing.T) {
 	e := setup(t)
 	tok := mustTokenBasic(t, e, "orders-reader", "orders-reader-secret", "orders:read")
@@ -91,6 +133,50 @@ func TestClientCredentialsBasicAndScopes(t *testing.T) {
 	}
 	if claims.Issuer != e.cfg.Servers[0].Issuer {
 		t.Fatalf("iss=%s", claims.Issuer)
+	}
+}
+
+func TestRoleTokenOmitsRolesOnScopeOnlyClient(t *testing.T) {
+	e := setup(t)
+	tok := mustTokenBasic(t, e, "orders-reader", "orders-reader-secret", "orders:read")
+	v := mustVerifier(t, e)
+	claims, err := v.Verify(t.Context(), tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(claims.Roles) != 0 {
+		t.Fatalf("scope-only token roles=%v", claims.Roles)
+	}
+}
+
+func TestRoleClientMintsRolesAndScopes(t *testing.T) {
+	e := setupRoles(t)
+	status, body := postTokenBasic(t, e, "store-viewer", "store-viewer-secret", "")
+	if status != 200 {
+		t.Fatalf("status=%d %s", status, body)
+	}
+	var doc struct {
+		AccessToken string `json:"access_token"`
+		Scope       string `json:"scope"`
+	}
+	if err := json.Unmarshal([]byte(body), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Scope != "orders:read inventory:read" {
+		t.Fatalf("scope=%s", doc.Scope)
+	}
+	v := mustVerifier(t, e)
+	claims, err := v.Verify(t.Context(), doc.AccessToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claims.Scope != "orders:read inventory:read" || len(claims.Roles) != 1 || claims.Roles[0] != "viewer" {
+		t.Fatalf("claims=%+v", claims)
+	}
+
+	status, body = postTokenBasic(t, e, "store-viewer", "store-viewer-secret", "orders:write")
+	if status != 400 || !strings.Contains(body, "invalid_scope") {
+		t.Fatalf("escalation status=%d body=%s", status, body)
 	}
 }
 

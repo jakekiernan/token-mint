@@ -6,4 +6,4 @@ Do not file a public issue for a suspected vulnerability. Contact the repository
 
 Demo credentials in `configs/demo.yaml` and `testdata/` are local-only.
 
-Access tokens are bearer tokens. DPoP is not implemented. Offline JWT verification does not see revocation until `exp`. The admin API binds to loopback by default and requires `TOKEN_MINT_ADMIN_TOKEN`.
+Access tokens are bearer tokens. DPoP is not implemented. Offline JWT verification does not see revocation until `exp`. The admin API binds to loopback by default and requires `TOKEN_MINT_ADMIN_TOKEN`. Role names in a token are not secrets; APIs still enforce scopes and, where required, roles after verifying the signature.

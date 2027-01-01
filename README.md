@@ -3,7 +3,7 @@
 [![CI](https://github.com/jakekiernan/token-mint/actions/workflows/ci.yml/badge.svg)](https://github.com/jakekiernan/token-mint/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-OAuth 2.0 authorization server for machine clients. Each authorization server has its own issuer, audience, scopes, signing keys, and access policies. Clients use the client credentials grant; APIs verify the resulting JWT from JWKS and enforce scopes.
+OAuth 2.0 authorization server for machine clients. Each authorization server has its own issuer, audience, scopes, signing keys, and access policies. Clients use the client credentials grant; APIs verify the resulting JWT from JWKS and enforce scopes. Clients can also be assigned roles; the mint puts those roles and the derived scopes in the token.
 
 Demo credentials are synthetic. This is a portfolio project, not a hosted IdP.
 
@@ -17,7 +17,7 @@ cd token-mint
 make demo
 ```
 
-`make demo` starts the mint and the sample orders API on loopback and walks allow/deny paths.
+`make demo` starts the mint and the sample store API on loopback, walks the original allow/deny paths, then mints a token per role and prints ALLOW/DENY for each store route.
 
 ```bash
 go run ./cmd/mint -config configs/demo.yaml
@@ -32,11 +32,24 @@ TOKEN_MINT_ADMIN_TOKEN=demo-admin-token go run ./cmd/mint -config configs/demo.y
 
 ## Tokens
 
+Scope-only clients, unchanged from the first release:
+
 | Client | Auth | Secret | Scopes |
 | --- | --- | --- | --- |
 | `orders-reader` | `client_secret_basic` | `orders-reader-secret` | `orders:read` |
 | `orders-writer` | `client_secret_post` | `orders-writer-secret` | `orders:read` `orders:write` |
 | `orders-svc` | `private_key_jwt` | `testdata/orders-svc-private.pem` | `orders:read` `orders:write` `orders:admin` |
+
+Role clients (`client_secret_basic`; omit `scope` to receive the role's full set):
+
+| Client | Secret | Role |
+| --- | --- | --- |
+| `store-viewer` | `store-viewer-secret` | `viewer` |
+| `store-editor` | `store-editor-secret` | `editor` |
+| `store-admin` | `store-admin-secret` | `admin` |
+| `store-auditor` | `store-auditor-secret` | `auditor` |
+| `billing-service` | `billing-service-secret` | `billing-service` |
+| `inventory-sync` | `inventory-sync-secret` | `inventory-sync` |
 
 ```bash
 curl -s http://127.0.0.1:8080/oauth2/default/.well-known/oauth-authorization-server
@@ -84,6 +97,33 @@ curl -s -u orders-reader:orders-reader-secret \
 
 Offline JWT verification will still accept a revoked token until `exp`. Introspection will not.
 
+## Roles and scopes
+
+Roles are how operators assign access. Scopes are how the API enforces least privilege. A viewer token carries `roles: ["viewer"]` and only the viewer scopes; a write route still checks `orders:write`, not the role name. Role checks are used where a scope is not enough: `/v1/admin/users` requires `admin`, and a refund above `-refund-limit-cents` (default 10000) requires `admin` even when the token has `refunds:write`.
+
+A config with no `roles` key behaves as before. Scope-only tokens omit the `roles` claim.
+
+| Role | GET /v1/orders | POST /v1/orders | GET /v1/inventory | POST /v1/inventory | GET /v1/refunds | POST /v1/refunds ≤ limit | POST /v1/refunds > limit | GET /v1/reports | GET /v1/audit | GET/POST /v1/admin/users |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `viewer` | 200 | 403 | 200 | 403 | 200 | 403 | 403 | 403 | 403 | 403 |
+| `editor` | 200 | 201 | 200 | 200 | 200 | 201 | 403 | 403 | 403 | 403 |
+| `admin` | 200 | 201 | 200 | 200 | 200 | 201 | 201 | 200 | 200 | 200/201 |
+| `auditor` | 403 | 403 | 403 | 403 | 403 | 403 | 403 | 200 | 200 | 403 |
+| `billing-service` | 200 | 403 | 403 | 403 | 200 | 201 | 403 | 403 | 403 | 403 |
+| `inventory-sync` | 403 | 403 | 200 | 200 | 403 | 403 | 403 | 403 | 403 | 403 |
+
+Missing or invalid tokens are `401` on every protected route. `auditor` can read reports and the audit log and nothing else.
+
+`make demo` prints one line per role and route, for example:
+
+```
+viewer GET /v1/orders -> 200 ALLOW
+viewer POST /v1/orders -> 403 DENY
+auditor GET /v1/reports -> 200 ALLOW
+billing-service POST /v1/refunds -> 201 ALLOW
+admin POST /v1/refunds -> 201 ALLOW
+```
+
 ## Resource servers
 
 ```go
@@ -94,13 +134,14 @@ v, err := verify.New(verify.Config{
     AllowedAlgs: []string{"ES256"},
 })
 mux.Handle("GET /v1/orders", v.RequireScopes("orders:read")(listOrders))
+mux.Handle("GET /v1/admin/users", v.RequireRoles("admin")(listUsers))
 ```
 
-The verifier pins alg, requires `typ=at+jwt`, and checks `iss`, `aud`, `exp`, `iat`, and `sub == client_id`. Clock skew defaults to 60s. JWKS URLs must be HTTPS, or HTTP on loopback.
+The verifier pins alg, requires `typ=at+jwt`, and checks `iss`, `aud`, `exp`, `iat`, and `sub == client_id`. Clock skew defaults to 60s. JWKS URLs must be HTTPS, or HTTP on loopback. Tokens without a `roles` claim still verify.
 
 ## Config
 
-`configs/demo.yaml` has two servers: `default` (`api://orders`) and `inventory` (`api://inventory`). An inventory token fails the orders API on `aud`.
+`configs/demo.yaml` has two servers: `default` (`api://orders`) and `inventory` (`api://inventory`). An inventory token fails the store API on `aud`. Existing scope-only clients keep their access policies. Role clients list `roles`; each role lists scopes from the server catalog.
 
 Demo `client_secret` values are hashed at startup. Prefer `client_secret_hash` in any config that is not a local demo. `fast_hash` is allowed only when `listen` is loopback.
 
@@ -113,12 +154,13 @@ Admin, when `TOKEN_MINT_ADMIN_TOKEN` is set:
 - `GET /admin/v1/servers/{id}/clients`
 - `POST /admin/v1/servers/{id}/clients` with `id` and `policy`
 
-Default admin bind is `127.0.0.1:9090`. Non-loopback requires `allow_remote_admin`.
+Default admin bind is `127.0.0.1:9090`. Non-loopback requires `allow_remote_admin`. Role assignment stays in YAML; the admin API still registers scope-only clients against a policy.
 
 ## Notes
 
 - Client authentication failures are all `invalid_client`.
-- A requested scope the policy does not allow is `invalid_scope`.
+- A requested scope the policy or assigned roles do not allow is `invalid_scope`.
+- Clients cannot request a role at the token endpoint. Roles come from config.
 - Verifiers reject `alg=none` and HMAC.
 - Introspection and revocation require client authentication.
 - POST endpoints are rate-limited per client address.
@@ -131,9 +173,10 @@ Default admin bind is `127.0.0.1:9090`. Non-loopback requires `allow_remote_admi
 ```bash
 docker build -t token-mint .
 docker run --rm -p 8080:8080 token-mint
+curl -s http://127.0.0.1:8080/healthz
 ```
 
-The image runs as non-root with the demo config. That config binds loopback, so `-p 8080:8080` is not a deployment path.
+The image runs as non-root and loads `configs/docker-demo.yaml`, which binds `0.0.0.0:8080` so `-p 8080:8080` works and writes keys under `/tmp/token-mint`. That bind is demo-only. `configs/demo.yaml` and the process default remain `127.0.0.1`. Admin stays on loopback inside the container. `fast_hash` is off in the image because the listen address is not loopback.
 
 ## Tests
 
@@ -143,6 +186,6 @@ make lint
 make coverage
 ```
 
-Negative cases include `alg=none`, HMAC confusion, wrong audience, expiry, wrong key, tampered payloads, missing content type, and scope escalation.
+Negative cases include `alg=none`, HMAC confusion, wrong audience, expiry, wrong key, tampered payloads, missing content type, scope escalation, role escalation, auditor overreach, and refunds above the limit without `admin`.
 
 Apache-2.0. See [LICENSE](LICENSE).

@@ -153,7 +153,90 @@ func run() error {
 		return err
 	}
 
+	fmt.Println("== scope-only reader cannot call store routes ==")
+	readerTok2, err := tokenBasic("orders-reader", "orders-reader-secret", "orders:read")
+	if err != nil {
+		return err
+	}
+	if err := api("GET", "http://127.0.0.1:8081/v1/inventory", readerTok2, nil, http.StatusForbidden); err != nil {
+		return err
+	}
+
+	if err := roleMatrix(); err != nil {
+		return err
+	}
+
 	fmt.Println("demo succeeded")
+	return nil
+}
+
+func roleMatrix() error {
+	roles := []struct {
+		id     string
+		secret string
+		role   string
+	}{
+		{"store-viewer", "store-viewer-secret", "viewer"},
+		{"store-editor", "store-editor-secret", "editor"},
+		{"store-admin", "store-admin-secret", "admin"},
+		{"store-auditor", "store-auditor-secret", "auditor"},
+		{"billing-service", "billing-service-secret", "billing-service"},
+		{"inventory-sync", "inventory-sync-secret", "inventory-sync"},
+	}
+	calls := []struct {
+		method string
+		path   string
+		body   []byte
+		want   map[string]int
+	}{
+		{"GET", "/v1/orders", nil, map[string]int{"viewer": 200, "editor": 200, "admin": 200, "auditor": 403, "billing-service": 200, "inventory-sync": 403}},
+		{"POST", "/v1/orders", []byte(`{"item":"gadget"}`), map[string]int{"viewer": 403, "editor": 201, "admin": 201, "auditor": 403, "billing-service": 403, "inventory-sync": 403}},
+		{"GET", "/v1/inventory", nil, map[string]int{"viewer": 200, "editor": 200, "admin": 200, "auditor": 403, "billing-service": 403, "inventory-sync": 200}},
+		{"POST", "/v1/inventory", []byte(`{"sku":"widget","qty":9}`), map[string]int{"viewer": 403, "editor": 200, "admin": 200, "auditor": 403, "billing-service": 403, "inventory-sync": 200}},
+		{"GET", "/v1/refunds", nil, map[string]int{"viewer": 200, "editor": 200, "admin": 200, "auditor": 403, "billing-service": 200, "inventory-sync": 403}},
+		{"POST", "/v1/refunds", []byte(`{"order_id":"ord_1001","amount_cents":2500}`), map[string]int{"viewer": 403, "editor": 201, "admin": 201, "auditor": 403, "billing-service": 201, "inventory-sync": 403}},
+		{"POST", "/v1/refunds", []byte(`{"order_id":"ord_1001","amount_cents":25000}`), map[string]int{"viewer": 403, "editor": 403, "admin": 201, "auditor": 403, "billing-service": 403, "inventory-sync": 403}},
+		{"GET", "/v1/reports", nil, map[string]int{"viewer": 403, "editor": 403, "admin": 200, "auditor": 200, "billing-service": 403, "inventory-sync": 403}},
+		{"GET", "/v1/audit", nil, map[string]int{"viewer": 403, "editor": 403, "admin": 200, "auditor": 200, "billing-service": 403, "inventory-sync": 403}},
+		{"GET", "/v1/admin/users", nil, map[string]int{"viewer": 403, "editor": 403, "admin": 200, "auditor": 403, "billing-service": 403, "inventory-sync": 403}},
+		{"POST", "/v1/admin/users", []byte(`{"name":"demo-clerk"}`), map[string]int{"viewer": 403, "editor": 403, "admin": 201, "auditor": 403, "billing-service": 403, "inventory-sync": 403}},
+	}
+
+	fmt.Println("== role matrix ==")
+	tokens := map[string]string{}
+	for _, r := range roles {
+		tok, err := tokenBasicOmitScope(r.id, r.secret)
+		if err != nil {
+			return err
+		}
+		tokens[r.role] = tok
+	}
+	for _, call := range calls {
+		for _, r := range roles {
+			want := call.want[r.role]
+			got, err := apiStatus(call.method, "http://127.0.0.1:8081"+call.path, tokens[r.role], call.body)
+			if err != nil {
+				return err
+			}
+			result := "DENY"
+			if got >= 200 && got < 300 {
+				result = "ALLOW"
+			}
+			fmt.Printf("%s %s %s -> %d %s\n", r.role, call.method, call.path, got, result)
+			if got != want {
+				return fmt.Errorf("%s %s %s: got %d want %d", r.role, call.method, call.path, got, want)
+			}
+		}
+	}
+	fmt.Println("== missing token is 401 ==")
+	got, err := apiStatus("GET", "http://127.0.0.1:8081/v1/orders", "", nil)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("anonymous GET /v1/orders -> %d\n", got)
+	if got != http.StatusUnauthorized {
+		return fmt.Errorf("anonymous GET /v1/orders: got %d want 401", got)
+	}
 	return nil
 }
 
@@ -203,6 +286,17 @@ func getOK(u string) error {
 
 func tokenBasic(id, secret, scope string) (string, error) {
 	return tokenBasicURL("http://127.0.0.1:8080/oauth2/default/v1/token", id, secret, scope)
+}
+
+func tokenBasicOmitScope(id, secret string) (string, error) {
+	form := url.Values{"grant_type": {"client_credentials"}}
+	req, err := http.NewRequest(http.MethodPost, "http://127.0.0.1:8080/oauth2/default/v1/token", strings.NewReader(form.Encode()))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.SetBasicAuth(id, secret)
+	return readToken(req, http.StatusOK)
 }
 
 func tokenBasicURL(endpoint, id, secret, scope string) (string, error) {
@@ -332,29 +426,44 @@ func revoke(token string) error {
 }
 
 func api(method, u, token string, body []byte, want int) error {
+	got, raw, err := doAPI(method, u, token, body)
+	if err != nil {
+		return err
+	}
+	if got != want {
+		return fmt.Errorf("%s %s: got %d want %d (%s)", method, u, got, want, raw)
+	}
+	fmt.Println(truncate(raw))
+	return nil
+}
+
+func apiStatus(method, u, token string, body []byte) (int, error) {
+	got, _, err := doAPI(method, u, token, body)
+	return got, err
+}
+
+func doAPI(method, u, token string, body []byte) (int, []byte, error) {
 	var rdr io.Reader
 	if body != nil {
 		rdr = bytes.NewReader(body)
 	}
 	req, err := http.NewRequest(method, u, rdr)
 	if err != nil {
-		return err
+		return 0, nil, err
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return err
+		return 0, nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != want {
-		return fmt.Errorf("%s %s: got %d want %d (%s)", method, u, resp.StatusCode, want, raw)
-	}
-	fmt.Println(truncate(raw))
-	return nil
+	return resp.StatusCode, raw, nil
 }
 
 func readToken(req *http.Request, want int) (string, error) {

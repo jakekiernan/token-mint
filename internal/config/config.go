@@ -70,8 +70,14 @@ type Server struct {
 	SigningAlg     string   `yaml:"signing_alg"`
 	AccessTokenTTL Duration `yaml:"access_token_ttl"`
 	Scopes         []Scope  `yaml:"scopes"`
+	Roles          []Role   `yaml:"roles,omitempty"`
 	Clients        []Client `yaml:"clients"`
 	Policies       []Policy `yaml:"policies"`
+}
+
+type Role struct {
+	Name   string   `yaml:"name"`
+	Scopes []string `yaml:"scopes"`
 }
 
 type Scope struct {
@@ -80,13 +86,14 @@ type Scope struct {
 }
 
 type Client struct {
-	ID                      string `yaml:"id"`
-	TokenEndpointAuthMethod string `yaml:"token_endpoint_auth_method"`
-	ClientSecret            string `yaml:"client_secret,omitempty"`
-	ClientSecretHash        string `yaml:"client_secret_hash,omitempty"`
-	PublicKeyPEM            string `yaml:"public_key_pem,omitempty"`
-	JWKSJSON                string `yaml:"jwks_json,omitempty"`
-	AssertionAlg            string `yaml:"assertion_alg,omitempty"`
+	ID                      string   `yaml:"id"`
+	TokenEndpointAuthMethod string   `yaml:"token_endpoint_auth_method"`
+	ClientSecret            string   `yaml:"client_secret,omitempty"`
+	ClientSecretHash        string   `yaml:"client_secret_hash,omitempty"`
+	PublicKeyPEM            string   `yaml:"public_key_pem,omitempty"`
+	JWKSJSON                string   `yaml:"jwks_json,omitempty"`
+	AssertionAlg            string   `yaml:"assertion_alg,omitempty"`
+	Roles                   []string `yaml:"roles,omitempty"`
 }
 
 type Policy struct {
@@ -196,6 +203,29 @@ func (s *Server) validate() error {
 		}
 		scopeSet[sc.Name] = struct{}{}
 	}
+	roleSet := map[string]struct{}{}
+	for _, role := range s.Roles {
+		if role.Name == "" || strings.ContainsAny(role.Name, " \t") {
+			return fmt.Errorf("invalid role name %q", role.Name)
+		}
+		if _, ok := roleSet[role.Name]; ok {
+			return fmt.Errorf("duplicate role %q", role.Name)
+		}
+		if len(role.Scopes) == 0 {
+			return fmt.Errorf("role %q must list scopes", role.Name)
+		}
+		seenScope := map[string]struct{}{}
+		for _, sc := range role.Scopes {
+			if _, ok := scopeSet[sc]; !ok {
+				return fmt.Errorf("role %q references unknown scope %q", role.Name, sc)
+			}
+			if _, ok := seenScope[sc]; ok {
+				return fmt.Errorf("role %q repeats scope %q", role.Name, sc)
+			}
+			seenScope[sc] = struct{}{}
+		}
+		roleSet[role.Name] = struct{}{}
+	}
 	if len(s.Clients) == 0 {
 		return fmt.Errorf("at least one client is required")
 	}
@@ -207,10 +237,20 @@ func (s *Server) validate() error {
 		if _, ok := clientIDs[s.Clients[i].ID]; ok {
 			return fmt.Errorf("duplicate client %q", s.Clients[i].ID)
 		}
+		seenRole := map[string]struct{}{}
+		for _, name := range s.Clients[i].Roles {
+			if _, ok := roleSet[name]; !ok {
+				return fmt.Errorf("client %q references unknown role %q", s.Clients[i].ID, name)
+			}
+			if _, ok := seenRole[name]; ok {
+				return fmt.Errorf("client %q repeats role %q", s.Clients[i].ID, name)
+			}
+			seenRole[name] = struct{}{}
+		}
 		clientIDs[s.Clients[i].ID] = struct{}{}
 	}
-	if len(s.Policies) == 0 {
-		return fmt.Errorf("at least one policy is required")
+	if len(s.Policies) == 0 && len(s.Roles) == 0 {
+		return fmt.Errorf("at least one policy or role is required")
 	}
 	for _, p := range s.Policies {
 		if p.Name == "" {
@@ -289,6 +329,7 @@ func (s *Server) ClientByID(id string) *Client {
 	for i := range s.Clients {
 		if s.Clients[i].ID == id {
 			c := s.Clients[i]
+			c.Roles = append([]string(nil), s.Clients[i].Roles...)
 			return &c
 		}
 	}
@@ -300,7 +341,44 @@ func (s *Server) ClientSnapshot() []Client {
 	defer s.mu.RUnlock()
 	out := make([]Client, len(s.Clients))
 	copy(out, s.Clients)
+	for i := range out {
+		out[i].Roles = append([]string(nil), s.Clients[i].Roles...)
+	}
 	return out
+}
+
+func (s *Server) RoleSnapshot() []Role {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]Role, len(s.Roles))
+	for i, role := range s.Roles {
+		out[i] = role
+		out[i].Scopes = append([]string(nil), role.Scopes...)
+	}
+	return out
+}
+
+func (s *Server) ScopesForRoles(names []string) ([]string, error) {
+	byName := map[string][]string{}
+	for _, role := range s.RoleSnapshot() {
+		byName[role.Name] = role.Scopes
+	}
+	seen := map[string]struct{}{}
+	var out []string
+	for _, name := range names {
+		scopes, ok := byName[name]
+		if !ok {
+			return nil, fmt.Errorf("unknown role %q", name)
+		}
+		for _, sc := range scopes {
+			if _, dup := seen[sc]; dup {
+				continue
+			}
+			seen[sc] = struct{}{}
+			out = append(out, sc)
+		}
+	}
+	return out, nil
 }
 
 func (s *Server) PolicySnapshot() []Policy {

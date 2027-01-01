@@ -106,6 +106,58 @@ func TestRequireScopes(t *testing.T) {
 	}
 }
 
+func TestRequireRoles(t *testing.T) {
+	good, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwks := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"keys": []map[string]any{ecJWK("kid-good", &good.PublicKey)},
+		})
+	}))
+	t.Cleanup(jwks.Close)
+	now := time.Now()
+	v, err := verify.New(verify.Config{
+		Issuer:      "http://mint.test/oauth2/default",
+		Audience:    "api://orders",
+		JWKSURL:     jwks.URL,
+		AllowedAlgs: []string{"ES256"},
+		HTTPClient:  jwks.Client(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := v.RequireRoles("admin")(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+
+	admin := signES256Roles(t, good, "kid-good", now, "users:admin", []string{"admin"})
+	req := httptest.NewRequest(http.MethodGet, "/v1/admin/users", nil)
+	req.Header.Set("Authorization", "Bearer "+admin)
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusNoContent {
+		t.Fatalf("admin status=%d", rr.Code)
+	}
+
+	viewer := signES256Roles(t, good, "kid-good", now, "orders:read", []string{"viewer"})
+	req = httptest.NewRequest(http.MethodGet, "/v1/admin/users", nil)
+	req.Header.Set("Authorization", "Bearer "+viewer)
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("viewer status=%d want 403", rr.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/v1/admin/users", nil)
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("missing token status=%d want 401", rr.Code)
+	}
+}
+
 func TestMiddlewareRejectsMissingBearer(t *testing.T) {
 	v, err := verify.New(verify.Config{
 		Issuer:   "http://mint.test/oauth2/default",
@@ -138,8 +190,9 @@ func TestRejectRemoteHTTPJWKS(t *testing.T) {
 
 type tokenClaims struct {
 	jwt.RegisteredClaims
-	ClientID string `json:"client_id"`
-	Scope    string `json:"scope"`
+	ClientID string   `json:"client_id"`
+	Scope    string   `json:"scope"`
+	Roles    []string `json:"roles,omitempty"`
 }
 
 func signES256(t *testing.T, key *ecdsa.PrivateKey, kid string, now time.Time, aud, iss string) string {
@@ -149,7 +202,13 @@ func signES256(t *testing.T, key *ecdsa.PrivateKey, kid string, now time.Time, a
 
 func signES256Scope(t *testing.T, key *ecdsa.PrivateKey, kid string, now time.Time, scope string) string {
 	t.Helper()
+	return signES256Roles(t, key, kid, now, scope, nil)
+}
+
+func signES256Roles(t *testing.T, key *ecdsa.PrivateKey, kid string, now time.Time, scope string, roles []string) string {
+	t.Helper()
 	claims := baseClaims(now, now.Add(5*time.Minute), "api://orders", "http://mint.test/oauth2/default", scope)
+	claims.Roles = roles
 	tok := jwt.NewWithClaims(jwt.SigningMethodES256, claims)
 	tok.Header["typ"] = "at+jwt"
 	tok.Header["kid"] = kid
