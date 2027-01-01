@@ -11,6 +11,8 @@ import (
 
 const tokenType = "at+jwt"
 
+const assertionLeeway = 30 * time.Second
+
 // AccessClaims is the RFC 9068 payload. sub is the client ID; there is no resource owner.
 type AccessClaims struct {
 	jwt.RegisteredClaims
@@ -86,7 +88,7 @@ func parseAssertion(raw string, pub crypto.PublicKey, alg, clientID string, audi
 		jwt.WithValidMethods([]string{alg}),
 		jwt.WithExpirationRequired(),
 		jwt.WithTimeFunc(func() time.Time { return now }),
-		jwt.WithLeeway(30*time.Second),
+		jwt.WithLeeway(assertionLeeway),
 	)
 	claims := &jwt.RegisteredClaims{}
 	_, err := parser.ParseWithClaims(raw, claims, func(t *jwt.Token) (any, error) {

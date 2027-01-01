@@ -1,6 +1,7 @@
 package oauth
 
 import (
+	"context"
 	"crypto"
 	"encoding/json"
 	"fmt"
@@ -39,7 +40,7 @@ func (s *AS) authenticateClient(r *http.Request, form url.Values) (*config.Clien
 	switch {
 	case hasBasic:
 		client := s.server.ClientByID(basicID)
-		if client == nil || client.TokenEndpointAuthMethod != config.AuthBasic {
+		if client == nil || !client.AllowsAuth(config.AuthBasic) {
 			secret.DummyVerify(basicSecret, s.hashParams)
 			return nil, errInvalidClient
 		}
@@ -49,7 +50,7 @@ func (s *AS) authenticateClient(r *http.Request, form url.Values) (*config.Clien
 		return client, nil
 	case postSecret != "":
 		client := s.server.ClientByID(postID)
-		if client == nil || client.TokenEndpointAuthMethod != config.AuthPost {
+		if client == nil || !client.AllowsAuth(config.AuthPost) {
 			secret.DummyVerify(postSecret, s.hashParams)
 			return nil, errInvalidClient
 		}
@@ -66,34 +67,71 @@ func (s *AS) authenticateClient(r *http.Request, form url.Values) (*config.Clien
 			clientID = unverifiedSubject(assertion)
 		}
 		client := s.server.ClientByID(clientID)
-		if client == nil || client.TokenEndpointAuthMethod != config.AuthPrivateKeyJWT {
+		if client == nil || !client.AllowsAuth(config.AuthPrivateKeyJWT) {
 			return nil, errInvalidClient
 		}
-		if err := s.verifyAssertion(client, assertion); err != nil {
+		if err := s.verifyAssertion(r.Context(), client, assertion); err != nil {
 			return nil, errInvalidClient
 		}
 		return client, nil
 	}
 }
 
-func (s *AS) verifyAssertion(client *config.Client, assertion string) error {
-	pub, err := clientPublicKey(client)
+func (s *AS) verifyAssertion(ctx context.Context, client *config.Client, assertion string) error {
+	kid, err := assertionKID(assertion)
+	if err != nil {
+		return err
+	}
+	pub, err := s.clientPublicKey(ctx, client, kid)
 	if err != nil {
 		return err
 	}
 	now := s.clock.Now()
-	audiences := []string{s.tokenEndpoint(), s.server.Issuer}
-	claims, err := parseAssertion(assertion, pub, client.AssertionAlg, client.ID, audiences, now)
+	// RFC 7523 / OIDC: aud identifies this authorization server. Bind it to
+	// the token endpoint so an assertion minted for another AS cannot be reused.
+	claims, err := parseAssertion(assertion, pub, client.AssertionAlg, client.ID, []string{s.tokenEndpoint()}, now)
 	if err != nil {
 		return err
 	}
-	if !s.replay.Remember(client.ID+"|"+claims.ID, claims.ExpiresAt.Time) {
+	until := claims.ExpiresAt.Add(assertionLeeway)
+	if !s.replay.Remember(client.ID+"|"+claims.ID, until) {
 		return fmt.Errorf("assertion replay")
 	}
 	return nil
 }
 
-func clientPublicKey(client *config.Client) (crypto.PublicKey, error) {
+func (s *AS) clientPublicKey(ctx context.Context, client *config.Client, kid string) (crypto.PublicKey, error) {
+	if client.JWKSJSON != "" {
+		pub, err := selectJWKSPublic([]byte(client.JWKSJSON), client.AssertionAlg, kid)
+		if err == nil {
+			return pub, nil
+		}
+		if client.JWKSURI == "" && client.PublicKeyPEM == "" {
+			return nil, err
+		}
+	}
+	if client.JWKSURI != "" {
+		raw, err := s.jwks.Fetch(ctx, client.JWKSURI, false)
+		if err != nil {
+			return nil, err
+		}
+		pub, err := selectJWKSPublic(raw, client.AssertionAlg, kid)
+		if err == nil {
+			return pub, nil
+		}
+		// A rotated client key may not be in the cached set yet.
+		raw, err = s.jwks.Fetch(ctx, client.JWKSURI, true)
+		if err != nil {
+			return nil, err
+		}
+		pub, err = selectJWKSPublic(raw, client.AssertionAlg, kid)
+		if err == nil {
+			return pub, nil
+		}
+		if client.PublicKeyPEM == "" {
+			return nil, err
+		}
+	}
 	if client.PublicKeyPEM != "" {
 		pub, alg, err := keys.ParsePublicPEM([]byte(client.PublicKeyPEM))
 		if err != nil {
@@ -104,20 +142,60 @@ func clientPublicKey(client *config.Client) (crypto.PublicKey, error) {
 		}
 		return pub, nil
 	}
-	return parseJWKSPublic(client.JWKSJSON, client.AssertionAlg)
+	return nil, fmt.Errorf("no client verification key")
 }
 
-func parseJWKSPublic(raw, alg string) (crypto.PublicKey, error) {
+func selectJWKSPublic(raw []byte, alg, kid string) (crypto.PublicKey, error) {
 	var doc struct {
 		Keys []map[string]any `json:"keys"`
 	}
-	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+	if err := json.Unmarshal(raw, &doc); err != nil {
 		return nil, err
 	}
 	if len(doc.Keys) == 0 {
 		return nil, fmt.Errorf("empty jwks")
 	}
-	return jwkToPublic(doc.Keys[0], alg)
+	var matched []map[string]any
+	for _, jwk := range doc.Keys {
+		use, _ := jwk["use"].(string)
+		if use != "" && use != "sig" {
+			continue
+		}
+		jwkAlg, _ := jwk["alg"].(string)
+		if jwkAlg != "" && jwkAlg != alg {
+			continue
+		}
+		jwkKID, _ := jwk["kid"].(string)
+		if kid != "" && jwkKID != kid {
+			continue
+		}
+		matched = append(matched, jwk)
+	}
+	if kid == "" && len(matched) != 1 {
+		return nil, fmt.Errorf("jwks kid required")
+	}
+	if len(matched) == 0 {
+		return nil, fmt.Errorf("no matching jwk")
+	}
+	return jwkToPublic(matched[0], alg)
+}
+
+func assertionKID(raw string) (string, error) {
+	parts := strings.Split(raw, ".")
+	if len(parts) != 3 {
+		return "", fmt.Errorf("malformed assertion")
+	}
+	hdr, err := decodeSegment(parts[0])
+	if err != nil {
+		return "", err
+	}
+	var h struct {
+		KID string `json:"kid"`
+	}
+	if err := json.Unmarshal(hdr, &h); err != nil {
+		return "", err
+	}
+	return h.KID, nil
 }
 
 func parseBasic(r *http.Request) (string, string, bool) {

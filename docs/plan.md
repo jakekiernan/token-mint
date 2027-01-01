@@ -35,7 +35,7 @@ In scope for the first release, still in force:
 | Client authentication | `client_secret_basic`, `client_secret_post`, `private_key_jwt` (RFC 7523) |
 | Tokens | JWT access tokens (RFC 9068), default lifetime 5 minutes |
 | Signing | ES256 by default; RS256 optional per authorization server |
-| Discovery | `/.well-known/oauth-authorization-server` (RFC 8414) |
+| Discovery | `/.well-known/oauth-authorization-server` (RFC 8414); sample API `/.well-known/oauth-protected-resource` (RFC 9728) |
 | Keys | Per-server JWKS, rotation that retains retired public keys until outstanding tokens expire |
 | Lifecycle | Introspection (RFC 7662) and revocation (RFC 7009) |
 | Secrets | Client secrets stored as Argon2id hashes |
@@ -233,10 +233,12 @@ Secret handling:
 
 - `alg` pinned to the client’s registered asymmetric algorithm.
 - `iss` and `sub` equal the client ID.
-- `aud` equals the token endpoint URL or the issuer.
+- `aud` equals the token endpoint URL.
+- Keys come from `public_key_pem`, static `jwks_json`, or `jwks_uri` (HTTPS, or HTTP on loopback).
 - `exp` required, lifetime at most 5 minutes.
 - `jti` required; reuse within the assertion window is rejected.
-- Signature verified with the client’s registered JWKS or PEM public key.
+- Signature verified with the client’s registered JWKS, `jwks_uri`, or PEM public key.
+- A client may permit more than one method via `token_endpoint_auth_methods`.
 
 ## Endpoints
 
@@ -283,6 +285,7 @@ Sample store API (default `127.0.0.1:8081`). Existing orders routes stay so scop
 | GET | `/v1/audit` | scope `audit:read` |
 | GET | `/v1/admin/users` | role `admin` |
 | POST | `/v1/admin/users` | role `admin` |
+| GET | `/.well-known/oauth-protected-resource` | RFC 9728 metadata |
 
 Missing or invalid tokens are `401`. A valid token that lacks the required scope or role is `403`.
 

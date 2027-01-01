@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/url"
@@ -86,14 +87,45 @@ type Scope struct {
 }
 
 type Client struct {
-	ID                      string   `yaml:"id"`
-	TokenEndpointAuthMethod string   `yaml:"token_endpoint_auth_method"`
-	ClientSecret            string   `yaml:"client_secret,omitempty"`
-	ClientSecretHash        string   `yaml:"client_secret_hash,omitempty"`
-	PublicKeyPEM            string   `yaml:"public_key_pem,omitempty"`
-	JWKSJSON                string   `yaml:"jwks_json,omitempty"`
-	AssertionAlg            string   `yaml:"assertion_alg,omitempty"`
-	Roles                   []string `yaml:"roles,omitempty"`
+	ID                       string   `yaml:"id"`
+	TokenEndpointAuthMethod  string   `yaml:"token_endpoint_auth_method"`
+	TokenEndpointAuthMethods []string `yaml:"token_endpoint_auth_methods,omitempty"`
+	ClientSecret             string   `yaml:"client_secret,omitempty"`
+	ClientSecretHash         string   `yaml:"client_secret_hash,omitempty"`
+	PublicKeyPEM             string   `yaml:"public_key_pem,omitempty"`
+	JWKSJSON                 string   `yaml:"jwks_json,omitempty"`
+	JWKSURI                  string   `yaml:"jwks_uri,omitempty"`
+	AssertionAlg             string   `yaml:"assertion_alg,omitempty"`
+	Roles                    []string `yaml:"roles,omitempty"`
+}
+
+// AuthMethods returns the methods this client may use. The list form wins
+// when set so a client can allow both a secret method and private_key_jwt.
+func (c *Client) AuthMethods() []string {
+	if len(c.TokenEndpointAuthMethods) > 0 {
+		return append([]string(nil), c.TokenEndpointAuthMethods...)
+	}
+	if c.TokenEndpointAuthMethod != "" {
+		return []string{c.TokenEndpointAuthMethod}
+	}
+	return []string{AuthBasic}
+}
+
+func (c *Client) AllowsAuth(method string) bool {
+	for _, m := range c.AuthMethods() {
+		if m == method {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Client) NeedsSecret() bool {
+	return c.AllowsAuth(AuthBasic) || c.AllowsAuth(AuthPost)
+}
+
+func (c *Client) NeedsAssertionKey() bool {
+	return c.AllowsAuth(AuthPrivateKeyJWT)
 }
 
 type Policy struct {
@@ -288,17 +320,26 @@ func (c *Client) validate() error {
 	if c.ID == "" {
 		return fmt.Errorf("id is required")
 	}
-	if c.TokenEndpointAuthMethod == "" {
+	if len(c.TokenEndpointAuthMethods) == 0 && c.TokenEndpointAuthMethod == "" {
 		c.TokenEndpointAuthMethod = AuthBasic
 	}
-	switch c.TokenEndpointAuthMethod {
-	case AuthBasic, AuthPost:
-		if c.ClientSecret == "" && c.ClientSecretHash == "" {
-			return fmt.Errorf("client_secret or client_secret_hash is required")
-		}
-	case AuthPrivateKeyJWT:
-		if c.PublicKeyPEM == "" && c.JWKSJSON == "" {
-			return fmt.Errorf("public_key_pem or jwks_json is required")
+	methods, err := normalizeAuthMethods(c.TokenEndpointAuthMethod, c.TokenEndpointAuthMethods)
+	if err != nil {
+		return err
+	}
+	c.TokenEndpointAuthMethods = methods
+	if c.TokenEndpointAuthMethod == "" {
+		c.TokenEndpointAuthMethod = methods[0]
+	}
+	if !contains(methods, c.TokenEndpointAuthMethod) {
+		return fmt.Errorf("token_endpoint_auth_method %q is not in token_endpoint_auth_methods", c.TokenEndpointAuthMethod)
+	}
+	if c.NeedsSecret() && c.ClientSecret == "" && c.ClientSecretHash == "" {
+		return fmt.Errorf("client_secret or client_secret_hash is required")
+	}
+	if c.NeedsAssertionKey() {
+		if c.PublicKeyPEM == "" && c.JWKSJSON == "" && c.JWKSURI == "" {
+			return fmt.Errorf("public_key_pem, jwks_json, or jwks_uri is required")
 		}
 		if c.AssertionAlg == "" {
 			c.AssertionAlg = AlgES256
@@ -306,8 +347,85 @@ func (c *Client) validate() error {
 		if c.AssertionAlg != AlgES256 && c.AssertionAlg != AlgRS256 {
 			return fmt.Errorf("assertion_alg must be ES256 or RS256")
 		}
-	default:
-		return fmt.Errorf("unsupported token_endpoint_auth_method %q", c.TokenEndpointAuthMethod)
+		if c.JWKSURI != "" {
+			if err := checkClientJWKSURI(c.JWKSURI); err != nil {
+				return err
+			}
+		}
+		if c.JWKSJSON != "" {
+			if err := validateJWKSJSON(c.JWKSJSON); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func normalizeAuthMethods(single string, list []string) ([]string, error) {
+	src := list
+	if len(src) == 0 {
+		src = []string{single}
+	}
+	seen := map[string]struct{}{}
+	var out []string
+	for _, m := range src {
+		switch m {
+		case AuthBasic, AuthPost, AuthPrivateKeyJWT:
+		default:
+			return nil, fmt.Errorf("unsupported token_endpoint_auth_method %q", m)
+		}
+		if _, ok := seen[m]; ok {
+			return nil, fmt.Errorf("duplicate token_endpoint_auth_method %q", m)
+		}
+		seen[m] = struct{}{}
+		out = append(out, m)
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("at least one token endpoint auth method is required")
+	}
+	return out, nil
+}
+
+func contains(list []string, want string) bool {
+	for _, v := range list {
+		if v == want {
+			return true
+		}
+	}
+	return false
+}
+
+func checkClientJWKSURI(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return fmt.Errorf("jwks_uri must be an absolute URL")
+	}
+	if u.Scheme == "https" {
+		return nil
+	}
+	if u.Scheme == "http" && isLoopbackHost(u.Hostname()) {
+		return nil
+	}
+	return fmt.Errorf("jwks_uri must be https, or http on loopback")
+}
+
+func isLoopbackHost(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func validateJWKSJSON(raw string) error {
+	var doc struct {
+		Keys []map[string]any `json:"keys"`
+	}
+	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+		return fmt.Errorf("jwks_json: %w", err)
+	}
+	if len(doc.Keys) == 0 {
+		return fmt.Errorf("jwks_json must contain keys")
 	}
 	return nil
 }
@@ -330,6 +448,7 @@ func (s *Server) ClientByID(id string) *Client {
 		if s.Clients[i].ID == id {
 			c := s.Clients[i]
 			c.Roles = append([]string(nil), s.Clients[i].Roles...)
+			c.TokenEndpointAuthMethods = append([]string(nil), s.Clients[i].TokenEndpointAuthMethods...)
 			return &c
 		}
 	}
@@ -343,6 +462,7 @@ func (s *Server) ClientSnapshot() []Client {
 	copy(out, s.Clients)
 	for i := range out {
 		out[i].Roles = append([]string(nil), s.Clients[i].Roles...)
+		out[i].TokenEndpointAuthMethods = append([]string(nil), s.Clients[i].TokenEndpointAuthMethods...)
 	}
 	return out
 }

@@ -112,6 +112,66 @@ authorization_servers:
 	}
 }
 
+func TestValidateAuthMethodsAndJWKSURI(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "ok.yaml")
+	raw := []byte(`
+listen: 127.0.0.1:8080
+authorization_servers:
+  - id: default
+    issuer: http://127.0.0.1:8080/oauth2/default
+    audience: api://orders
+    scopes: [{name: orders:read}]
+    clients:
+      - id: dual
+        token_endpoint_auth_methods: [client_secret_basic, private_key_jwt]
+        client_secret: x
+        jwks_uri: http://127.0.0.1:9/jwks
+    policies:
+      - name: p
+        clients: [dual]
+        rules:
+          - grant_types: [client_credentials]
+            scopes: [orders:read]
+`)
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := cfg.Servers[0].ClientByID("dual")
+	if c == nil || !c.AllowsAuth(AuthBasic) || !c.AllowsAuth(AuthPrivateKeyJWT) {
+		t.Fatalf("client=%+v", c)
+	}
+
+	bad := filepath.Join(dir, "bad.yaml")
+	if err := os.WriteFile(bad, []byte(`
+listen: 127.0.0.1:8080
+authorization_servers:
+  - id: default
+    issuer: http://127.0.0.1:8080/oauth2/default
+    audience: api://orders
+    scopes: [{name: orders:read}]
+    clients:
+      - id: remote
+        token_endpoint_auth_method: private_key_jwt
+        jwks_uri: http://keys.example/jwks
+    policies:
+      - name: p
+        clients: [remote]
+        rules:
+          - grant_types: [client_credentials]
+            scopes: [orders:read]
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(bad); err == nil {
+		t.Fatal("expected remote http jwks_uri to fail")
+	}
+}
+
 func TestValidateRejectsHMACAlg(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "bad.yaml")

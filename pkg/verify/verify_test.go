@@ -61,6 +61,8 @@ func TestVerifierRejectsUnsafeTokens(t *testing.T) {
 		{name: "wrong key", token: signES256(t, other, "kid-good", now, "api://orders", "http://mint.test/oauth2/default")},
 		{name: "unknown kid", token: signES256(t, good, "kid-other", now, "api://orders", "http://mint.test/oauth2/default")},
 		{name: "tampered payload", token: tamper(valid)},
+		{name: "typ jwt", token: signES256Typ(t, good, "kid-good", now, "JWT")},
+		{name: "missing typ", token: signES256Typ(t, good, "kid-good", now, "")},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -211,6 +213,23 @@ func signES256Roles(t *testing.T, key *ecdsa.PrivateKey, kid string, now time.Ti
 	claims.Roles = roles
 	tok := jwt.NewWithClaims(jwt.SigningMethodES256, claims)
 	tok.Header["typ"] = "at+jwt"
+	tok.Header["kid"] = kid
+	raw, err := tok.SignedString(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func signES256Typ(t *testing.T, key *ecdsa.PrivateKey, kid string, now time.Time, typ string) string {
+	t.Helper()
+	claims := baseClaims(now, now.Add(5*time.Minute), "api://orders", "http://mint.test/oauth2/default", "orders:read")
+	tok := jwt.NewWithClaims(jwt.SigningMethodES256, claims)
+	if typ != "" {
+		tok.Header["typ"] = typ
+	} else {
+		delete(tok.Header, "typ")
+	}
 	tok.Header["kid"] = kid
 	raw, err := tok.SignedString(key)
 	if err != nil {

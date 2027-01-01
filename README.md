@@ -40,6 +40,8 @@ Scope-only clients, unchanged from the first release:
 | `orders-writer` | `client_secret_post` | `orders-writer-secret` | `orders:read` `orders:write` |
 | `orders-svc` | `private_key_jwt` | `testdata/orders-svc-private.pem` | `orders:read` `orders:write` `orders:admin` |
 
+`private_key_jwt` clients register `public_key_pem`, `jwks_json`, or `jwks_uri`. Assertions must use `aud` equal to the token endpoint, a short `exp`, and a unique `jti`. A client may list more than one method in `token_endpoint_auth_methods`. `client_secret_basic` and `client_secret_post` are unchanged.
+
 Role clients (`client_secret_basic`; omit `scope` to receive the role's full set):
 
 | Client | Secret | Role |
@@ -137,7 +139,15 @@ mux.Handle("GET /v1/orders", v.RequireScopes("orders:read")(listOrders))
 mux.Handle("GET /v1/admin/users", v.RequireRoles("admin")(listUsers))
 ```
 
-The verifier pins alg, requires `typ=at+jwt`, and checks `iss`, `aud`, `exp`, `iat`, and `sub == client_id`. Clock skew defaults to 60s. JWKS URLs must be HTTPS, or HTTP on loopback. Tokens without a `roles` claim still verify.
+The verifier pins alg, requires `typ=at+jwt`, and checks `iss`, `aud`, `exp`, `iat`, and `sub == client_id`. A JWT with `typ=JWT` is rejected. Clock skew defaults to 60s. JWKS URLs must be HTTPS, or HTTP on loopback. Tokens without a `roles` claim still verify.
+
+The sample store API publishes RFC 9728 metadata:
+
+```bash
+curl -s http://127.0.0.1:8081/.well-known/oauth-protected-resource
+```
+
+A 401 from the store API includes `resource_metadata` in `WWW-Authenticate`.
 
 ## Config
 
@@ -186,6 +196,6 @@ make lint
 make coverage
 ```
 
-Negative cases include `alg=none`, HMAC confusion, wrong audience, expiry, wrong key, tampered payloads, missing content type, scope escalation, role escalation, auditor overreach, and refunds above the limit without `admin`.
+Negative cases include `alg=none`, HMAC confusion, wrong audience, expiry, wrong key, tampered payloads, missing content type, `typ=JWT`, assertion replay, assertion `aud`/`exp` failures, scope escalation, role escalation, auditor overreach, and refunds above the limit without `admin`.
 
 Apache-2.0. See [LICENSE](LICENSE).

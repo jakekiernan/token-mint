@@ -86,6 +86,9 @@ func run() error {
 	if err := getOK("http://127.0.0.1:8080/oauth2/default/.well-known/oauth-authorization-server"); err != nil {
 		return err
 	}
+	if err := getOK("http://127.0.0.1:8081/.well-known/oauth-protected-resource"); err != nil {
+		return err
+	}
 
 	fmt.Println("== reader token (client_secret_basic) ==")
 	readerTok, err := tokenBasic("orders-reader", "orders-reader-secret", "orders:read")
