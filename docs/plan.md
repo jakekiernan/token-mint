@@ -1,0 +1,279 @@
+# token-mint plan
+
+`token-mint` is a Go authorization server modeled on Okta custom authorization servers. API clients obtain scoped JWT access tokens with the OAuth 2.0 client credentials grant. Protected APIs verify those tokens and enforce scopes locally.
+
+This document is the design contract for the first implementation. Later PRs may refine details; they should not silently drop a security control listed here.
+
+## Goals
+
+- Issue short-lived, audience-restricted access tokens to confidential clients.
+- Isolate tenants of trust as authorization servers, each with its own issuer, audience, scopes, signing keys, and access policies.
+- Let resource servers verify tokens offline from a published JWKS.
+- Keep the service small enough to audit: standard library HTTP, a small JWT stack, file-backed state, no external database.
+
+## Non-goals (first release)
+
+- End-user login, authorization code, PKCE, refresh tokens, device flow, or OIDC ID tokens.
+- A hosted multi-tenant control plane, UI, or organization directory.
+- DPoP (RFC 9449). Deferred; see [Deferred work](#deferred-work).
+- Fine-grained authorization beyond OAuth scopes (no RBAC/ABAC engine).
+- Hardware security modules. Private keys live on disk with restrictive permissions; production operators should wrap this with OS or KMS controls.
+
+All demo clients, secrets, and payloads are synthetic.
+
+## Scope
+
+In scope for the first release:
+
+| Area | Decision |
+| --- | --- |
+| Grant | Client credentials only (RFC 6749 §4.4) |
+| Client authentication | `client_secret_basic`, `client_secret_post`, `private_key_jwt` (RFC 7523) |
+| Tokens | JWT access tokens (RFC 9068), default lifetime 5 minutes |
+| Signing | ES256 by default; RS256 optional per authorization server |
+| Discovery | `/.well-known/oauth-authorization-server` (RFC 8414) |
+| Keys | Per-server JWKS, rotation that retains retired public keys until outstanding tokens expire |
+| Lifecycle | Introspection (RFC 7662) and revocation (RFC 7009) |
+| Secrets | Client secrets stored as Argon2id hashes |
+| Administration | YAML config file plus a localhost admin API |
+| Consumers | Reusable Go middleware and a sample resource API |
+
+## Architecture
+
+```
+                  +---------------------------+
+  API clients --> | token-mint (cmd/mint)     |
+                  |  /oauth2/{as}/v1/token    |
+                  |  /oauth2/{as}/v1/keys     |
+                  |  /oauth2/{as}/v1/introspect
+                  |  /oauth2/{as}/v1/revoke   |
+                  |  RFC 8414 metadata        |
+                  |  admin API (separate bind)|
+                  +-------------+-------------+
+                                | JWKS
+                                v
+                  +---------------------------+
+  callers ------> | resource API (cmd/resource)
+                  |  pkg/verify middleware    |
+                  |  scope checks per route   |
+                  +---------------------------+
+```
+
+Process layout:
+
+- `cmd/mint` — authorization server. Loads config, persists signing keys and revocation state under a data directory, serves OAuth endpoints.
+- `cmd/resource` — sample API. Verifies bearer tokens with `pkg/verify` and requires route-specific scopes.
+- `pkg/verify` — importable verifier and `net/http` middleware. Pins algorithms, checks `iss`, `aud`, `exp`/`nbf`/`iat` with clock skew, and evaluates scopes.
+- `internal/` — config, store, policy evaluation, key manager, OAuth handlers. Not part of the public API.
+
+One mint process can host multiple authorization servers. Each server is addressed as `/oauth2/{server_id}/...`, matching the Okta custom authorization server URL shape. Issuer values are absolute URLs and must match token `iss` exactly.
+
+State:
+
+- **Config** (YAML): servers, scopes, clients, policies. Reloaded only on restart in v1.
+- **Keys** (data dir, mode `0700`/`0600`): PKCS#8 private keys and JWKS metadata.
+- **Revocation list** (data dir): `jti` values retained until the token `exp`.
+- **Replay cache** (memory): `private_key_jwt` `jti` values for the assertion lifetime.
+
+No employer names, hostnames, or datasets appear in config or fixtures.
+
+## Authorization model
+
+Each authorization server owns:
+
+- `issuer` — `iss` claim and RFC 8414 `issuer`.
+- `audience` — `aud` claim. Resource servers reject tokens minted for a different audience.
+- `scopes` — the catalog a client may request.
+- `access_token_ttl` — default 5m, hard cap 15m.
+- `clients` — confidential clients allowed to call this server.
+- `policies` — ordered rules that decide which scopes a client may receive.
+
+Policy evaluation for a token request:
+
+1. Authenticate the client. Fail closed with `invalid_client`.
+2. Reject unknown grant types with `unsupported_grant_type`.
+3. Select policies assigned to this client or to all clients, ordered by priority (lower number wins).
+4. Walk rules in order. A rule matches when it includes `client_credentials` and the client is in the policy assignment.
+5. The granted scope set is the intersection of (requested scopes or, if omitted, the rule’s scopes) with the rule’s allowed scopes and the server catalog.
+6. If the client requested a scope the matching rule does not allow, return `invalid_scope`. Do not silently drop requested scopes.
+7. If no rule matches, return `invalid_scope` (or `unauthorized_client` when the client is not assigned to any policy).
+
+This is intentionally close to Okta access policies: assignment, priority, grant type, and scope allow-list. It is not a general expression language.
+
+## Token format
+
+Access tokens are JWTs conforming to RFC 9068.
+
+JOSE header:
+
+```json
+{ "alg": "ES256", "typ": "at+jwt", "kid": "<key-id>" }
+```
+
+Claims:
+
+| Claim | Meaning |
+| --- | --- |
+| `iss` | Authorization server issuer URL |
+| `sub` | Client ID (client credentials has no resource owner) |
+| `aud` | Authorization server audience |
+| `exp` | Expiry, Unix seconds |
+| `iat` | Issued-at, Unix seconds |
+| `nbf` | Equal to `iat` |
+| `jti` | Unique token ID, used for revocation |
+| `client_id` | Client ID |
+| `scope` | Space-delimited granted scopes |
+
+Rules:
+
+- `alg` is never `none` and never an HMAC algorithm. Resource servers pin the expected asymmetric algorithm.
+- `typ` must be `at+jwt` (or `application/at+jwt`).
+- Lifetime defaults to 300 seconds. Clock skew allowance on verifiers defaults to 60 seconds.
+- Tokens are bearer tokens (`token_type: Bearer`). They are not encrypted.
+
+Example payload (synthetic):
+
+```json
+{
+  "iss": "http://127.0.0.1:8080/oauth2/default",
+  "sub": "orders-reader",
+  "aud": "api://orders",
+  "exp": 1767225900,
+  "iat": 1767225600,
+  "nbf": 1767225600,
+  "jti": "b3c1e0d4-6a2f-4c91-9f0a-1d2e3f4a5b6c",
+  "client_id": "orders-reader",
+  "scope": "orders:read"
+}
+```
+
+## Key management
+
+- Each authorization server has its own signing keys. Compromise of one server’s key does not mint tokens for another issuer.
+- Default algorithm is ES256 (P-256). RS256 (2048-bit) is available when a consumer requires RSA.
+- `kid` is a SHA-256 thumbprint of the public JWK (RFC 7638), truncated for readability but unique per key.
+- JWKS (`GET /oauth2/{as}/v1/keys`) publishes public keys only: `kty`, `kid`, `use=sig`, `alg`, and the public parameters.
+- On first start, the mint generates an active signing key if none exists.
+- Rotation (`POST` on the admin API): generate a new active key, mark the previous key retired, keep publishing the retired public key until `retired_at + max_ttl + clock_skew`. After that window the retired key is removed from JWKS and deleted from disk.
+- Verification accepts any currently published `kid` for that issuer. Signing always uses the active key.
+- Private key files are written with mode `0600`. The data directory is `0700`.
+- Demo and tests generate keys locally. No committed private keys.
+
+## Client authentication and secret storage
+
+Supported methods, configured per client:
+
+- `client_secret_basic` — HTTP Basic, preferred.
+- `client_secret_post` — `client_id` and `client_secret` in the form body. Accepted, documented as weaker because secrets land in access logs more easily.
+- `private_key_jwt` — client assertion JWT signed with a registered public key.
+
+Secret handling:
+
+- Config may include a synthetic plaintext `client_secret` for local demos. The mint hashes it at load with Argon2id and never writes the plaintext back.
+- Production-style config uses `client_secret_hash` (encoded Argon2id).
+- Verification is constant-time with respect to hash comparison. Unknown client IDs still perform a dummy hash to reduce user-enumeration timing leaks.
+- Failed authentication returns `invalid_client` without distinguishing unknown client from bad secret.
+
+`private_key_jwt` assertion checks:
+
+- `alg` pinned to the client’s registered asymmetric algorithm.
+- `iss` and `sub` equal the client ID.
+- `aud` equals the token endpoint URL or the issuer.
+- `exp` required, lifetime at most 5 minutes.
+- `jti` required; reuse within the assertion window is rejected.
+- Signature verified with the client’s registered JWKS or PEM public key.
+
+## Endpoints
+
+Public (per authorization server `default` shown):
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/.well-known/oauth-authorization-server/oauth2/default` | RFC 8414 metadata (path insertion) |
+| GET | `/oauth2/default/.well-known/oauth-authorization-server` | Okta-style metadata alias |
+| GET | `/oauth2/default/v1/keys` | JWKS |
+| POST | `/oauth2/default/v1/token` | Client credentials token |
+| POST | `/oauth2/default/v1/introspect` | RFC 7662, client authentication required |
+| POST | `/oauth2/default/v1/revoke` | RFC 7009, client authentication required |
+
+If the process hosts a single authorization server, `GET /.well-known/oauth-authorization-server` also serves that server’s metadata.
+
+Admin API (separate bind address, default `127.0.0.1:9090`, bearer token from `TOKEN_MINT_ADMIN_TOKEN`):
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/admin/v1/servers` | List authorization servers |
+| GET | `/admin/v1/servers/{id}` | Server detail without secrets or private keys |
+| POST | `/admin/v1/servers/{id}/keys/rotate` | Rotate signing key |
+| GET | `/admin/v1/servers/{id}/clients` | List clients (no secret material) |
+| POST | `/admin/v1/servers/{id}/clients` | Register a client; response includes the generated secret once |
+
+If `TOKEN_MINT_ADMIN_TOKEN` is unset, the admin listener does not start. The config file remains sufficient to run the mint.
+
+Health: `GET /healthz` on the public listener.
+
+Sample resource API (default `127.0.0.1:8081`):
+
+| Method | Path | Scope |
+| --- | --- | --- |
+| GET | `/healthz` | none |
+| GET | `/v1/orders` | `orders:read` |
+| POST | `/v1/orders` | `orders:write` |
+| GET | `/v1/admin/stats` | `orders:admin` |
+
+## Threat model summary
+
+Assets: signing private keys, client secrets, admin token, issued access tokens, revocation list.
+
+Trust boundaries: unauthenticated internet/clients → mint; mint → disk; resource API → JWKS; operator → admin API.
+
+| Threat | Mitigation |
+| --- | --- |
+| Stolen bearer token | Short TTL; TLS required in any non-loopback deployment; revocation list keyed by `jti` |
+| Algorithm confusion / `alg=none` | Verifier pins allowed algs; mint refuses to sign HMAC or `none` |
+| Token substitution across APIs | Distinct `iss` and `aud` per authorization server; resource API checks both |
+| Scope escalation at the resource | Middleware requires the route scope; token `scope` is authoritative and was filtered by policy at mint time |
+| Scope escalation at the token endpoint | Policy intersection; requested scopes not in the matching rule yield `invalid_scope` |
+| Client secret disclosure from disk | Argon2id hashes only after load; hashes never returned by admin list APIs |
+| Client impersonation | Confidential client authentication required on token, introspect, and revoke |
+| Assertion replay (`private_key_jwt`) | `jti` cache, short assertion lifetime, audience bound to this token endpoint |
+| Key rotation cutting off live tokens | Retired public keys stay on JWKS until max TTL + skew elapses |
+| JWKS spoofing | Resource API is configured with an explicit JWKS URL and issuer; demo binds to loopback |
+| Introspection oracle | Introspect requires client authentication; inactive tokens return `{ "active": false }` only |
+| Revocation oracle | RFC 7009 returns 200 regardless of token validity; a client may revoke only tokens whose `client_id` matches |
+| Admin API exposure | Localhost bind by default; bearer token required; responses omit secrets and private keys |
+| Log leakage | Access logs record client ID, grant, and outcome; never secrets, assertions, or raw tokens |
+| Denial of service on token endpoint | Request body size limits; Argon2 parameters bounded; optional in-memory rate limit per client ID |
+
+Residual risks accepted for v1:
+
+- Loopback HTTP in the demo. Production must terminate TLS.
+- File-system key storage without envelope encryption.
+- In-memory replay cache lost on restart (assertions are short-lived).
+- No DPoP, so a stolen bearer token is usable by any holder until expiry or revocation.
+- Resource servers that skip introspection will not see revocation until the token expires. That is the standard JWT tradeoff; TTL is kept short for that reason.
+
+## Testing and quality
+
+- Table-driven unit tests for policy evaluation, hashing, key rotation, JWT mint/verify.
+- HTTP tests for token, JWKS, metadata, introspection, revocation, and admin auth.
+- Negative security tests: `alg=none`, HMAC algorithm confusion, wrong audience, wrong issuer, expired token, unknown `kid` / wrong key, tampered payload, scope escalation, bad client secret, assertion replay.
+- `go vet` and `golangci-lint` clean.
+- `make demo` runs mint + resource API offline and exercises allow/deny paths.
+- GitHub Actions: `go test`, `go vet`, `golangci-lint`, Docker build. Actions pinned by full commit SHA. Workflow `permissions: contents: read`.
+
+## Milestones
+
+1. **Plan** — this document, license, repository layout.
+2. **Mint core** — config load, key manager, client credentials, JWT issuance, JWKS, metadata.
+3. **Client auth** — secret hash, basic/post, `private_key_jwt`.
+4. **Policy** — multi-server scopes and access rules.
+5. **Lifecycle** — introspection, revocation, key rotation.
+6. **Consumers** — `pkg/verify`, sample resource API, admin API.
+7. **Ship** — tests, demo, README, Dockerfile, CI.
+
+## Deferred work
+
+**DPoP (RFC 9449)** is deferred. Binding tokens to a client-held key would reduce bearer-token theft, but it needs proof validation at both the token endpoint and every resource server, nonce handling, and a second middleware path. v1 documents bearer-token residual risk and keeps TTL short. A later milestone can add `dpop_jkt` confirmation claims and `Authorization: DPoP` verification without changing the policy model.
+
+Also deferred: TLS configuration helpers, persistent audit log shipping, config hot-reload, and a UI.
