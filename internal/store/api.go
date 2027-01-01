@@ -42,10 +42,18 @@ type Event struct {
 	Detail   string `json:"detail,omitempty"`
 }
 
+// Metadata is the RFC 9728 document served by the sample resource server.
+type Metadata struct {
+	Resource             string
+	AuthorizationServers []string
+	Scopes               []string
+}
+
 type API struct {
 	v           *verify.Verifier
 	refundLimit int64
 	now         func() time.Time
+	meta        Metadata
 
 	mu        sync.Mutex
 	orders    []Order
@@ -75,11 +83,18 @@ func New(v *verify.Verifier, refundLimitCents int64) *API {
 	}
 }
 
+func (a *API) SetMetadata(m Metadata) {
+	a.meta = m
+}
+
 func (a *API) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
+	if a.meta.Resource != "" {
+		mux.HandleFunc("GET /.well-known/oauth-protected-resource", a.protectedResourceMetadata)
+	}
 	mux.Handle("GET /v1/orders", a.v.RequireScopes("orders:read")(http.HandlerFunc(a.listOrders)))
 	mux.Handle("POST /v1/orders", a.v.RequireScopes("orders:write")(http.HandlerFunc(a.createOrder)))
 	mux.Handle("GET /v1/admin/stats", a.v.RequireScopes("orders:admin")(http.HandlerFunc(a.stats)))
@@ -92,6 +107,21 @@ func (a *API) Handler() http.Handler {
 	mux.Handle("GET /v1/admin/users", a.v.RequireRoles("admin")(http.HandlerFunc(a.listUsers)))
 	mux.Handle("POST /v1/admin/users", a.v.RequireRoles("admin")(http.HandlerFunc(a.createUser)))
 	return mux
+}
+
+func (a *API) protectedResourceMetadata(w http.ResponseWriter, _ *http.Request) {
+	doc := map[string]any{
+		"resource":                 a.meta.Resource,
+		"bearer_methods_supported": []string{"header"},
+		"resource_name":            "store",
+	}
+	if len(a.meta.AuthorizationServers) > 0 {
+		doc["authorization_servers"] = a.meta.AuthorizationServers
+	}
+	if len(a.meta.Scopes) > 0 {
+		doc["scopes_supported"] = a.meta.Scopes
+	}
+	writeJSON(w, http.StatusOK, doc)
 }
 
 func (a *API) listOrders(w http.ResponseWriter, _ *http.Request) {

@@ -31,6 +31,7 @@ type AS struct {
 	keys       *keys.Manager
 	revoked    *RevocationList
 	replay     *ReplayCache
+	jwks       *clientJWKSCache
 	clock      clock.Clock
 	hashParams secret.Params
 	skew       time.Duration
@@ -68,6 +69,7 @@ func NewAS(server *config.Server, opt Options) (*AS, error) {
 		keys:       km,
 		revoked:    rev,
 		replay:     NewReplayCache(opt.Clock),
+		jwks:       newClientJWKSCache(opt.Clock),
 		clock:      opt.Clock,
 		hashParams: opt.HashParams,
 		skew:       config.DefaultClockSkew,

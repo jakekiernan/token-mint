@@ -6,10 +6,11 @@ flowchart LR
   Mint -->|"JWT with scope and optional roles"| Client
   Client -->|"Bearer"| API["store API"]
   API -->|"JWKS"| Mint
+  Client -->|"RFC 9728 metadata"| API
   Operator["operator"] -->|"loopback admin"| Mint
 ```
 
-Clients hit token, introspection, and revocation only after confidential client authentication. Resource servers trust a configured issuer, audience, and JWKS URL, and they pin `ES256` or `RS256`.
+Clients hit token, introspection, and revocation only after confidential client authentication (`client_secret_basic`, `client_secret_post`, or `private_key_jwt`). Resource servers trust a configured issuer, audience, and JWKS URL, pin `ES256` or `RS256`, and require `typ=at+jwt`. The sample store API publishes RFC 9728 protected resource metadata.
 
 Keys and the revocation list live under `data_dir`. The admin API is a separate listener.
 

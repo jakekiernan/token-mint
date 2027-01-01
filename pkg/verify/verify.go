@@ -39,14 +39,15 @@ type Claims struct {
 }
 
 type Config struct {
-	Issuer            string
-	Audience          string
-	JWKSURL           string
-	AllowedAlgs       []string
-	ClockSkew         time.Duration
-	HTTPClient        *http.Client
-	AllowInsecureHTTP bool
-	Now               func() time.Time
+	Issuer              string
+	Audience            string
+	JWKSURL             string
+	AllowedAlgs         []string
+	ClockSkew           time.Duration
+	HTTPClient          *http.Client
+	AllowInsecureHTTP   bool
+	Now                 func() time.Time
+	ResourceMetadataURL string
 }
 
 // Verifier checks RFC 9068 tokens against a JWKS. It pins alg, iss, and aud.

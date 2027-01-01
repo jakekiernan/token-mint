@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -146,6 +147,79 @@ func TestRoleEndpointMatrix(t *testing.T) {
 	}
 }
 
+func TestProtectedResourceMetadata(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwks := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"keys": []map[string]any{ecJWK("kid-good", &key.PublicKey)},
+		})
+	}))
+	t.Cleanup(jwks.Close)
+	v, err := verify.New(verify.Config{
+		Issuer:              "http://mint.test/oauth2/default",
+		Audience:            "api://orders",
+		JWKSURL:             jwks.URL,
+		AllowedAlgs:         []string{"ES256"},
+		HTTPClient:          jwks.Client(),
+		ResourceMetadataURL: "http://store.test/.well-known/oauth-protected-resource",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := store.New(v, 10000)
+	api.SetMetadata(store.Metadata{
+		Resource:             "http://store.test",
+		AuthorizationServers: []string{"http://mint.test/oauth2/default"},
+		Scopes:               []string{"orders:read"},
+	})
+	srv := httptest.NewServer(api.Handler())
+	t.Cleanup(srv.Close)
+
+	resp, err := http.Get(srv.URL + "/.well-known/oauth-protected-resource")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != 200 {
+		t.Fatalf("metadata status=%d", resp.StatusCode)
+	}
+	var doc map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc["resource"] != "http://store.test" {
+		t.Fatalf("resource=%v", doc["resource"])
+	}
+
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/v1/orders", nil)
+	unauth, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = unauth.Body.Close()
+	if unauth.StatusCode != 401 {
+		t.Fatalf("unauth status=%d", unauth.StatusCode)
+	}
+	if !strings.Contains(unauth.Header.Get("WWW-Authenticate"), `resource_metadata="http://store.test/.well-known/oauth-protected-resource"`) {
+		t.Fatalf("www-authenticate=%s", unauth.Header.Get("WWW-Authenticate"))
+	}
+
+	idTok := signTyp(t, key, "orders:read", "JWT")
+	req, _ = http.NewRequest(http.MethodGet, srv.URL+"/v1/orders", nil)
+	req.Header.Set("Authorization", "Bearer "+idTok)
+	confused, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = confused.Body.Close()
+	if confused.StatusCode != 401 {
+		t.Fatalf("typ jwt status=%d", confused.StatusCode)
+	}
+}
+
 func TestAdminRoleWithoutScopeCannotRefund(t *testing.T) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -229,6 +303,32 @@ func sign(t *testing.T, key *ecdsa.PrivateKey, scope string, roles []string) str
 	}
 	tok := jwt.NewWithClaims(jwt.SigningMethodES256, claims)
 	tok.Header["typ"] = "at+jwt"
+	tok.Header["kid"] = "kid-good"
+	raw, err := tok.SignedString(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func signTyp(t *testing.T, key *ecdsa.PrivateKey, scope, typ string) string {
+	t.Helper()
+	now := time.Now()
+	claims := tokenClaims{
+		RegisteredClaims: jwt.RegisteredClaims{
+			Issuer:    "http://mint.test/oauth2/default",
+			Subject:   "store-client",
+			Audience:  jwt.ClaimStrings{"api://orders"},
+			ExpiresAt: jwt.NewNumericDate(now.Add(5 * time.Minute)),
+			IssuedAt:  jwt.NewNumericDate(now),
+			NotBefore: jwt.NewNumericDate(now),
+			ID:        "jti-1",
+		},
+		ClientID: "store-client",
+		Scope:    scope,
+	}
+	tok := jwt.NewWithClaims(jwt.SigningMethodES256, claims)
+	tok.Header["typ"] = typ
 	tok.Header["kid"] = "kid-good"
 	raw, err := tok.SignedString(key)
 	if err != nil {

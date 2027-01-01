@@ -17,12 +17,12 @@ func (v *Verifier) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, ok := bearer(r.Header.Get("Authorization"))
 		if !ok {
-			unauthorized(w)
+			v.unauthorized(w)
 			return
 		}
 		claims, err := v.Verify(r.Context(), raw)
 		if err != nil {
-			unauthorized(w)
+			v.unauthorized(w)
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, claims)))
@@ -74,8 +74,12 @@ func bearer(h string) (string, bool) {
 	return tok, tok != ""
 }
 
-func unauthorized(w http.ResponseWriter) {
-	w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
+func (v *Verifier) unauthorized(w http.ResponseWriter) {
+	challenge := `Bearer error="invalid_token"`
+	if v.cfg.ResourceMetadataURL != "" {
+		challenge += `, resource_metadata="` + v.cfg.ResourceMetadataURL + `"`
+	}
+	w.Header().Set("WWW-Authenticate", challenge)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusUnauthorized)
 	_, _ = w.Write([]byte(`{"error":"invalid_token"}`))
