@@ -17,7 +17,7 @@ cd token-mint
 make demo
 ```
 
-`make demo` starts the mint and the sample store API on loopback, walks the original allow/deny paths, then mints a token per role and prints ALLOW/DENY for each store route.
+`make demo` starts the mint and the sample store API on loopback, walks the original allow/deny paths, mints a token per role and prints ALLOW/DENY for each store route, then shows a DPoP-bound token accepted and a replayed or mismatched proof rejected.
 
 ```bash
 go run ./cmd/mint -config configs/demo.yaml
@@ -39,8 +39,11 @@ Scope-only clients, unchanged from the first release:
 | `orders-reader` | `client_secret_basic` | `orders-reader-secret` | `orders:read` |
 | `orders-writer` | `client_secret_post` | `orders-writer-secret` | `orders:read` `orders:write` |
 | `orders-svc` | `private_key_jwt` | `testdata/orders-svc-private.pem` | `orders:read` `orders:write` `orders:admin` |
+| `orders-dpop` | `client_secret_basic` | `orders-dpop-secret` | `orders:read` |
 
 `private_key_jwt` clients register `public_key_pem`, `jwks_json`, or `jwks_uri`. Assertions must use `aud` equal to the token endpoint, a short `exp`, and a unique `jti`. A client may list more than one method in `token_endpoint_auth_methods`. `client_secret_basic` and `client_secret_post` are unchanged.
+
+`orders-dpop` sets `dpop_bound_access_tokens`. The token request must carry a DPoP proof. The mint returns `token_type: DPoP` and a `cnf.jkt` claim. The store API then requires `Authorization: DPoP` plus a fresh proof with `ath`. Both ends require a server nonce (`DPoP-Nonce` / `use_dpop_nonce`).
 
 Role clients (`client_secret_basic`; omit `scope` to receive the role's full set):
 
@@ -139,7 +142,7 @@ mux.Handle("GET /v1/orders", v.RequireScopes("orders:read")(listOrders))
 mux.Handle("GET /v1/admin/users", v.RequireRoles("admin")(listUsers))
 ```
 
-The verifier pins alg, requires `typ=at+jwt`, and checks `iss`, `aud`, `exp`, `iat`, and `sub == client_id`. A JWT with `typ=JWT` is rejected. Clock skew defaults to 60s. JWKS URLs must be HTTPS, or HTTP on loopback. Tokens without a `roles` claim still verify.
+The verifier pins alg, requires `typ=at+jwt`, and checks `iss`, `aud`, `exp`, `iat`, and `sub == client_id`. A JWT with `typ=JWT` is rejected. Clock skew defaults to 60s. JWKS URLs must be HTTPS, or HTTP on loopback. Tokens without a `roles` claim still verify. A token with `cnf.jkt` is accepted only with a matching DPoP proof (`htm`, `htu`, `iat`, `ath`, nonce, unused `jti`). Bearer tokens without `cnf` stay valid.
 
 The sample store API publishes RFC 9728 metadata:
 
@@ -175,7 +178,8 @@ Default admin bind is `127.0.0.1:9090`. Non-loopback requires `allow_remote_admi
 - Introspection and revocation require client authentication.
 - POST endpoints are rate-limited per client address.
 - Demo HTTP is loopback-only. Put TLS in front of anything else.
-- DPoP is not implemented. Tokens are bearer tokens; default lifetime is five minutes.
+- Clients without `dpop_bound_access_tokens` still receive bearer tokens. Default lifetime is five minutes.
+- DPoP proofs are sender-constrained to the client's proof key. Replay caches are in-memory.
 - Reporting: [SECURITY.md](SECURITY.md). Design: [docs/plan.md](docs/plan.md).
 
 ## Docker
@@ -196,6 +200,6 @@ make lint
 make coverage
 ```
 
-Negative cases include `alg=none`, HMAC confusion, wrong audience, expiry, wrong key, tampered payloads, missing content type, `typ=JWT`, assertion replay, assertion `aud`/`exp` failures, scope escalation, role escalation, auditor overreach, and refunds above the limit without `admin`.
+Negative cases include `alg=none`, HMAC confusion, wrong audience, expiry, wrong key, tampered payloads, missing content type, `typ=JWT`, assertion replay, assertion `aud`/`exp` failures, DPoP `htm`/`htu`/`iat` failures, DPoP `jti` replay, `cnf.jkt` mismatch, DPoP `ath` mismatch, nonce challenges, scope escalation, role escalation, auditor overreach, and refunds above the limit without `admin`.
 
 Apache-2.0. See [LICENSE](LICENSE).

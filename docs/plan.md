@@ -18,7 +18,7 @@ This revision adds role-based access control and a sample store API on top of th
 
 - End-user login, authorization code, PKCE, refresh tokens, device flow, or OIDC ID tokens.
 - A hosted multi-tenant control plane, UI, or organization directory.
-- DPoP (RFC 9449). Deferred; see [Deferred work](#deferred-work).
+- Mutual-TLS sender constraining. DPoP is implemented; mTLS is not.
 - A general ABAC or policy-expression language.
 - Hardware security modules. Private keys live on disk with restrictive permissions; production operators should wrap this with OS or KMS controls.
 - Role hierarchy or nested roles. A client may hold several roles; granted scopes are the union.
@@ -41,6 +41,7 @@ In scope for the first release, still in force:
 | Secrets | Client secrets stored as Argon2id hashes |
 | Administration | YAML config file plus a localhost admin API |
 | Consumers | Reusable Go middleware and a sample resource API |
+| DPoP | RFC 9449 proofs at the token endpoint and resource middleware; `cnf.jkt`; nonce; opt-in per client |
 
 In scope for this revision:
 
@@ -159,13 +160,14 @@ Claims:
 | `client_id` | Client ID |
 | `scope` | Space-delimited granted scopes |
 | `roles` | Assigned role names. Omitted when the client has no roles |
+| `cnf.jkt` | DPoP key thumbprint. Omitted on bearer tokens |
 
 Rules:
 
 - `alg` is never `none` and never an HMAC algorithm. Resource servers pin the expected asymmetric algorithm.
 - `typ` must be `at+jwt` (or `application/at+jwt`).
 - Lifetime defaults to 300 seconds. Clock skew allowance on verifiers defaults to 60 seconds.
-- Tokens are bearer tokens (`token_type: Bearer`). They are not encrypted.
+- Tokens are bearer tokens (`token_type: Bearer`) unless the request carried a DPoP proof, in which case `token_type` is `DPoP` and `cnf.jkt` is set. They are not encrypted.
 - Verifiers accept tokens with or without `roles`. Scope-only tokens stay valid.
 - Resource servers treat `scope` as authoritative for route scopes. They treat `roles` as authoritative for role checks. A client cannot add a role at request time; roles come from server config.
 
@@ -310,7 +312,7 @@ Trust boundaries: unauthenticated internet/clients → mint; mint → disk; reso
 
 | Threat | Mitigation |
 | --- | --- |
-| Stolen bearer token | Short TTL; TLS required in any non-loopback deployment; revocation list keyed by `jti` |
+| Stolen bearer token | Short TTL; TLS required in any non-loopback deployment; revocation list keyed by `jti`; optional DPoP binding |
 | Algorithm confusion / `alg=none` | Verifier pins allowed algs; mint refuses to sign HMAC or `none` |
 | Token substitution across APIs | Distinct `iss` and `aud` per authorization server; resource API checks both |
 | Scope escalation at the resource | Middleware requires the route scope; token `scope` is authoritative and was filtered at mint time |
@@ -337,7 +339,8 @@ Residual risks accepted:
 - Loopback HTTP in the local demo. Production must terminate TLS.
 - File-system key storage without envelope encryption.
 - In-memory replay cache lost on restart (assertions are short-lived).
-- No DPoP, so a stolen bearer token is usable by any holder until expiry or revocation.
+- Bearer tokens remain usable by any holder until expiry or revocation. DPoP is opt-in per client.
+- DPoP `jti` replay caches and nonces are in-memory.
 - Resource servers that skip introspection will not see revocation until the token expires. That is the standard JWT tradeoff; TTL is kept short for that reason.
 - Role names in the token are visible to any holder. They are not secrets; authorization still depends on the signature and the API checks.
 - The sample store keeps orders, inventory, refunds, users, and the audit log in memory. Restart clears them.
@@ -371,6 +374,4 @@ Residual risks accepted:
 
 ## Deferred work
 
-**DPoP (RFC 9449)** is deferred. Binding tokens to a client-held key would reduce bearer-token theft, but it needs proof validation at both the token endpoint and every resource server, nonce handling, and a second middleware path. The mint documents bearer-token residual risk and keeps TTL short. A later milestone can add `dpop_jkt` confirmation claims and `Authorization: DPoP` verification without changing the policy model.
-
-Also deferred: TLS configuration helpers, persistent audit log shipping, config hot-reload, a UI, role hierarchy, and admin-API assignment of roles (roles stay in YAML for this revision).
+Deferred: mTLS sender constraining, TLS configuration helpers, persistent audit log shipping, config hot-reload, a UI, role hierarchy, and admin-API assignment of roles (roles stay in YAML for this revision).

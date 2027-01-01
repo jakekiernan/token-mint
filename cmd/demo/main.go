@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/json"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/jakekiernan/token-mint/pkg/dpop"
 )
 
 func main() {
@@ -169,6 +171,10 @@ func run() error {
 		return err
 	}
 
+	if err := dpopDemo(); err != nil {
+		return err
+	}
+
 	fmt.Println("demo succeeded")
 	return nil
 }
@@ -241,6 +247,149 @@ func roleMatrix() error {
 		return fmt.Errorf("anonymous GET /v1/orders: got %d want 401", got)
 	}
 	return nil
+}
+
+func dpopDemo() error {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return err
+	}
+	other, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return err
+	}
+	tokenURL := "http://127.0.0.1:8080/oauth2/default/v1/token"
+	ordersURL := "http://127.0.0.1:8081/v1/orders"
+
+	fmt.Println("== dpop nonce challenge at token endpoint ==")
+	proof, err := dpop.Sign(key, "POST", tokenURL, "", "", "", time.Now())
+	if err != nil {
+		return err
+	}
+	status, body, nonce, err := postDPoPToken(proof)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("token nonce challenge -> %d\n", status)
+	if status != http.StatusBadRequest || nonce == "" || !strings.Contains(string(body), "use_dpop_nonce") {
+		return fmt.Errorf("expected token nonce challenge, got %d %s", status, body)
+	}
+
+	fmt.Println("== dpop-bound token ==")
+	proof, err = dpop.Sign(key, "POST", tokenURL, "", nonce, "", time.Now())
+	if err != nil {
+		return err
+	}
+	status, body, _, err = postDPoPToken(proof)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("dpop token: %d %s", status, body)
+	}
+	var doc struct {
+		AccessToken string `json:"access_token"`
+		TokenType   string `json:"token_type"`
+	}
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return err
+	}
+	if doc.TokenType != "DPoP" || doc.AccessToken == "" {
+		return fmt.Errorf("expected DPoP token, got %s", body)
+	}
+	fmt.Printf("token_type=%s token=%s...\n", doc.TokenType, doc.AccessToken[:24])
+
+	fmt.Println("== dpop nonce challenge at store API ==")
+	proof, err = dpop.Sign(key, "GET", ordersURL, "", "", dpop.AccessTokenHash(doc.AccessToken), time.Now())
+	if err != nil {
+		return err
+	}
+	status, raw, nonce, www, err := doDPoPAPI("GET", ordersURL, doc.AccessToken, proof)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("store nonce challenge -> %d\n", status)
+	if status != http.StatusUnauthorized || nonce == "" || !strings.Contains(www, "use_dpop_nonce") {
+		return fmt.Errorf("expected store nonce challenge, got %d %s %s", status, www, raw)
+	}
+
+	fmt.Println("== dpop-bound token accepted ==")
+	proof, err = dpop.Sign(key, "GET", ordersURL, "", nonce, dpop.AccessTokenHash(doc.AccessToken), time.Now())
+	if err != nil {
+		return err
+	}
+	status, raw, _, _, err = doDPoPAPI("GET", ordersURL, doc.AccessToken, proof)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("dpop GET /v1/orders -> %d\n", status)
+	if status != http.StatusOK {
+		return fmt.Errorf("dpop GET /v1/orders: %d %s", status, raw)
+	}
+
+	fmt.Println("== replayed dpop proof rejected ==")
+	status, raw, _, _, err = doDPoPAPI("GET", ordersURL, doc.AccessToken, proof)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("replayed proof -> %d\n", status)
+	if status != http.StatusUnauthorized {
+		return fmt.Errorf("replayed proof: got %d want 401 (%s)", status, raw)
+	}
+
+	fmt.Println("== mismatched dpop proof rejected ==")
+	bad, err := dpop.Sign(other, "GET", ordersURL, "", nonce, dpop.AccessTokenHash(doc.AccessToken), time.Now())
+	if err != nil {
+		return err
+	}
+	status, raw, _, _, err = doDPoPAPI("GET", ordersURL, doc.AccessToken, bad)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("mismatched proof -> %d\n", status)
+	if status != http.StatusUnauthorized {
+		return fmt.Errorf("mismatched proof: got %d want 401 (%s)", status, raw)
+	}
+
+	fmt.Println("== bearer presentation of dpop token rejected ==")
+	if err := api("GET", ordersURL, doc.AccessToken, nil, http.StatusUnauthorized); err != nil {
+		return err
+	}
+	return nil
+}
+
+func postDPoPToken(proof string) (int, []byte, string, error) {
+	form := url.Values{"grant_type": {"client_credentials"}, "scope": {"orders:read"}}
+	req, err := http.NewRequest(http.MethodPost, "http://127.0.0.1:8080/oauth2/default/v1/token", strings.NewReader(form.Encode()))
+	if err != nil {
+		return 0, nil, "", err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("DPoP", proof)
+	req.SetBasicAuth("orders-dpop", "orders-dpop-secret")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return 0, nil, "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, raw, resp.Header.Get("DPoP-Nonce"), nil
+}
+
+func doDPoPAPI(method, u, token, proof string) (int, []byte, string, string, error) {
+	req, err := http.NewRequest(method, u, nil)
+	if err != nil {
+		return 0, nil, "", "", err
+	}
+	req.Header.Set("Authorization", "DPoP "+token)
+	req.Header.Set("DPoP", proof)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return 0, nil, "", "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, raw, resp.Header.Get("DPoP-Nonce"), resp.Header.Get("WWW-Authenticate"), nil
 }
 
 func build(root, out, pkg string) error {

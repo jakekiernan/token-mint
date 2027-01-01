@@ -55,6 +55,10 @@ authorization_servers:
       - id: orders-unassigned
         token_endpoint_auth_method: client_secret_basic
         client_secret: orders-unassigned-secret
+      - id: orders-dpop
+        token_endpoint_auth_method: client_secret_basic
+        client_secret: orders-dpop-secret
+        dpop_bound_access_tokens: true
       - id: orders-svc
         token_endpoint_auth_method: private_key_jwt
         assertion_alg: ES256
@@ -102,6 +106,13 @@ authorization_servers:
           - name: write
             grant_types: [client_credentials]
             scopes: [orders:read, orders:write]
+      - name: dpop-readers
+        priority: 1
+        clients: [orders-dpop]
+        rules:
+          - name: read
+            grant_types: [client_credentials]
+            scopes: [orders:read]
       - name: service
         priority: 1
         clients: [orders-svc]

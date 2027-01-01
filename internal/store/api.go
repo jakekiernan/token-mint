@@ -111,9 +111,10 @@ func (a *API) Handler() http.Handler {
 
 func (a *API) protectedResourceMetadata(w http.ResponseWriter, _ *http.Request) {
 	doc := map[string]any{
-		"resource":                 a.meta.Resource,
-		"bearer_methods_supported": []string{"header"},
-		"resource_name":            "store",
+		"resource":                          a.meta.Resource,
+		"bearer_methods_supported":          []string{"header"},
+		"dpop_signing_alg_values_supported": []string{"ES256", "RS256"},
+		"resource_name":                     "store",
 	}
 	if len(a.meta.AuthorizationServers) > 0 {
 		doc["authorization_servers"] = a.meta.AuthorizationServers

@@ -70,10 +70,19 @@ type Server struct {
 	Audience       string   `yaml:"audience"`
 	SigningAlg     string   `yaml:"signing_alg"`
 	AccessTokenTTL Duration `yaml:"access_token_ttl"`
+	DPoPNonce      *bool    `yaml:"dpop_require_nonce,omitempty"`
 	Scopes         []Scope  `yaml:"scopes"`
 	Roles          []Role   `yaml:"roles,omitempty"`
 	Clients        []Client `yaml:"clients"`
 	Policies       []Policy `yaml:"policies"`
+}
+
+// RequireDPoPNonce defaults to true. Set dpop_require_nonce: false only for tests.
+func (s *Server) RequireDPoPNonce() bool {
+	if s.DPoPNonce == nil {
+		return true
+	}
+	return *s.DPoPNonce
 }
 
 type Role struct {
@@ -96,6 +105,7 @@ type Client struct {
 	JWKSJSON                 string   `yaml:"jwks_json,omitempty"`
 	JWKSURI                  string   `yaml:"jwks_uri,omitempty"`
 	AssertionAlg             string   `yaml:"assertion_alg,omitempty"`
+	DPoPBoundAccessTokens    bool     `yaml:"dpop_bound_access_tokens,omitempty"`
 	Roles                    []string `yaml:"roles,omitempty"`
 }
 

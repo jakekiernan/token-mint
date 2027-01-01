@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/jakekiernan/token-mint/pkg/dpop"
 )
 
 const defaultSkew = 60 * time.Second
@@ -36,6 +37,7 @@ type Claims struct {
 	Scope     string
 	Scopes    []string
 	Roles     []string
+	JKT       string
 }
 
 type Config struct {
@@ -48,6 +50,7 @@ type Config struct {
 	AllowInsecureHTTP   bool
 	Now                 func() time.Time
 	ResourceMetadataURL string
+	RequireDPoPNonce    *bool
 }
 
 // Verifier checks RFC 9068 tokens against a JWKS. It pins alg, iss, and aud.
@@ -57,6 +60,8 @@ type Verifier struct {
 	mu      sync.Mutex
 	keys    map[string]cachedKey
 	fetched time.Time
+	replay  *dpop.ReplayCache
+	nonces  *dpop.Nonces
 }
 
 type cachedKey struct {
@@ -69,6 +74,9 @@ type accessClaims struct {
 	ClientID string   `json:"client_id"`
 	Scope    string   `json:"scope"`
 	Roles    []string `json:"roles"`
+	Cnf      *struct {
+		JKT string `json:"jkt"`
+	} `json:"cnf"`
 }
 
 func New(cfg Config) (*Verifier, error) {
@@ -101,7 +109,24 @@ func New(cfg Config) (*Verifier, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	return &Verifier{cfg: cfg, client: client, keys: map[string]cachedKey{}}, nil
+	nonces, err := dpop.NewNonces(cfg.Now)
+	if err != nil {
+		return nil, err
+	}
+	return &Verifier{
+		cfg:    cfg,
+		client: client,
+		keys:   map[string]cachedKey{},
+		replay: dpop.NewReplayCache(cfg.Now),
+		nonces: nonces,
+	}, nil
+}
+
+func (v *Verifier) requireDPoPNonce() bool {
+	if v.cfg.RequireDPoPNonce == nil {
+		return true
+	}
+	return *v.cfg.RequireDPoPNonce
 }
 
 func (v *Verifier) Verify(ctx context.Context, raw string) (*Claims, error) {
@@ -150,6 +175,12 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (*Claims, error) {
 		Scope:    payload.Scope,
 		Scopes:   strings.Fields(payload.Scope),
 		Roles:    append([]string(nil), payload.Roles...),
+	}
+	if payload.Cnf != nil {
+		if payload.Cnf.JKT == "" {
+			return nil, fmt.Errorf("cnf.jkt is required")
+		}
+		out.JKT = payload.Cnf.JKT
 	}
 	if payload.ExpiresAt != nil {
 		out.ExpiresAt = payload.ExpiresAt.Time
