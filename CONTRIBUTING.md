@@ -2,7 +2,7 @@
 
 ## Setup
 
-- Go 1.26 or later
+- Go 1.27.5 or later
 - `make`, `golangci-lint`
 
 ```bash

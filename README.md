@@ -35,7 +35,7 @@ DPoP ([RFC 9449](https://www.rfc-editor.org/rfc/rfc9449)) is deferred. Access to
 
 ## Quickstart
 
-Requirements: Go 1.26+, `make`.
+Requirements: Go 1.27.5+, `make`.
 
 ```bash
 git clone https://github.com/jakekiernan/token-mint.git
