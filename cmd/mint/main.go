@@ -1,10 +1,13 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"log/slog"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/jakekiernan/token-mint/internal/config"
@@ -30,29 +33,46 @@ func main() {
 		os.Exit(1)
 	}
 
+	var adminSrv *http.Server
 	if rt.Admin != nil {
+		adminSrv = newServer(cfg.AdminListen, rt.Admin)
 		go func() {
-			srv := &http.Server{
-				Addr:              cfg.AdminListen,
-				Handler:           rt.Admin,
-				ReadHeaderTimeout: 5 * time.Second,
-			}
 			log.Info("admin listen", "addr", cfg.AdminListen)
-			if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			if err := adminSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 				log.Error("admin server", "err", err)
 				os.Exit(1)
 			}
 		}()
 	}
 
-	srv := &http.Server{
-		Addr:              cfg.Listen,
-		Handler:           rt.Public,
-		ReadHeaderTimeout: 5 * time.Second,
+	srv := newServer(cfg.Listen, rt.Public)
+	go func() {
+		log.Info("mint listen", "addr", cfg.Listen)
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			log.Error("mint server", "err", err)
+			os.Exit(1)
+		}
+	}()
+
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
+	<-stop
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = srv.Shutdown(ctx)
+	if adminSrv != nil {
+		_ = adminSrv.Shutdown(ctx)
 	}
-	log.Info("mint listen", "addr", cfg.Listen)
-	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-		log.Error("mint server", "err", err)
-		os.Exit(1)
+}
+
+func newServer(addr string, h http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           h,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    16 << 10,
 	}
 }
