@@ -17,6 +17,10 @@ func TestLoadDemoConfig(t *testing.T) {
 	if cfg.Servers[0].ClientByID("orders-reader") == nil {
 		t.Fatal("missing demo client")
 	}
+	dpopClient := cfg.Servers[0].ClientByID("orders-dpop")
+	if dpopClient == nil || !dpopClient.DPoPBoundAccessTokens {
+		t.Fatal("missing dpop demo client")
+	}
 }
 
 func TestValidateRejectsRemoteAdminAndFastHash(t *testing.T) {

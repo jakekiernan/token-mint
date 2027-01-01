@@ -19,6 +19,7 @@ import (
 	"github.com/jakekiernan/token-mint/internal/keys"
 	"github.com/jakekiernan/token-mint/internal/policy"
 	"github.com/jakekiernan/token-mint/internal/secret"
+	"github.com/jakekiernan/token-mint/pkg/dpop"
 )
 
 const maxBody = 64 << 10
@@ -31,6 +32,8 @@ type AS struct {
 	keys       *keys.Manager
 	revoked    *RevocationList
 	replay     *ReplayCache
+	dpopReplay *dpop.ReplayCache
+	dpopNonces *dpop.Nonces
 	jwks       *clientJWKSCache
 	clock      clock.Clock
 	hashParams secret.Params
@@ -64,11 +67,17 @@ func NewAS(server *config.Server, opt Options) (*AS, error) {
 	if err != nil {
 		return nil, err
 	}
+	nonces, err := dpop.NewNonces(opt.Clock.Now)
+	if err != nil {
+		return nil, err
+	}
 	return &AS{
 		server:     server,
 		keys:       km,
 		revoked:    rev,
 		replay:     NewReplayCache(opt.Clock),
+		dpopReplay: dpop.NewReplayCache(opt.Clock.Now),
+		dpopNonces: nonces,
 		jwks:       newClientJWKSCache(opt.Clock),
 		clock:      opt.Clock,
 		hashParams: opt.HashParams,
@@ -120,6 +129,7 @@ func (s *AS) handleMetadata(w http.ResponseWriter, _ *http.Request) {
 		"introspection_endpoint_auth_methods_supported":    []string{config.AuthBasic, config.AuthPost, config.AuthPrivateKeyJWT},
 		"revocation_endpoint_auth_methods_supported":       []string{config.AuthBasic, config.AuthPost, config.AuthPrivateKeyJWT},
 		"token_endpoint_auth_signing_alg_values_supported": []string{config.AlgES256, config.AlgRS256},
+		"dpop_signing_alg_values_supported":                []string{config.AlgES256, config.AlgRS256},
 	}
 	writeJSON(w, http.StatusOK, doc)
 }
@@ -148,6 +158,11 @@ func (s *AS) handleToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	jkt, handled := s.bindDPoP(w, r, client)
+	if handled {
+		return
+	}
+
 	now := s.clock.Now().UTC()
 	ttl := s.server.AccessTokenTTL.Duration()
 	jti, err := randomID()
@@ -170,6 +185,11 @@ func (s *AS) handleToken(w http.ResponseWriter, r *http.Request) {
 		Scope:    scope,
 		Roles:    decision.Roles,
 	}
+	tokenType := "Bearer"
+	if jkt != "" {
+		claims.Cnf = &Confirmation{JKT: jkt}
+		tokenType = dpop.TokenType
+	}
 	raw, err := signAccessToken(s.keys.Active(), claims)
 	if err != nil {
 		writeOAuthError(w, http.StatusInternalServerError, "server_error", "could not mint token")
@@ -178,10 +198,52 @@ func (s *AS) handleToken(w http.ResponseWriter, r *http.Request) {
 	s.log.Info("token issued", "server", s.server.ID, "client_id", client.ID, "scope", scope)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"access_token": raw,
-		"token_type":   "Bearer",
+		"token_type":   tokenType,
 		"expires_in":   int(ttl.Seconds()),
 		"scope":        scope,
 	})
+}
+
+// bindDPoP validates an optional DPoP proof. handled is true when a response was written.
+func (s *AS) bindDPoP(w http.ResponseWriter, r *http.Request, client *config.Client) (string, bool) {
+	proofs := r.Header.Values(dpop.Header)
+	if len(proofs) == 0 {
+		if client.DPoPBoundAccessTokens {
+			writeOAuthError(w, http.StatusBadRequest, "invalid_dpop_proof", "dpop proof required")
+			return "", true
+		}
+		return "", false
+	}
+	raw, err := dpop.HeaderValue(r.Header)
+	if err != nil {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_dpop_proof", "invalid dpop proof")
+		return "", true
+	}
+	now := s.clock.Now()
+	proof, err := dpop.Verify(raw, dpop.Check{
+		Method: r.Method,
+		HTU:    dpop.RequestHTU(r),
+		Now:    now,
+		Skew:   s.skew,
+	})
+	if err != nil {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_dpop_proof", "invalid dpop proof")
+		return "", true
+	}
+	if s.server.RequireDPoPNonce() && !s.dpopNonces.Check(proof.Nonce) {
+		s.writeDPoPNonce(w)
+		return "", true
+	}
+	if !s.dpopReplay.Remember(proof.JKT, proof.JTI, dpop.ProofUntil(proof.IAT, s.skew)) {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_dpop_proof", "dpop proof replay")
+		return "", true
+	}
+	return proof.JKT, false
+}
+
+func (s *AS) writeDPoPNonce(w http.ResponseWriter) {
+	w.Header().Set(dpop.NonceHeader, s.dpopNonces.Issue())
+	writeOAuthError(w, http.StatusBadRequest, "use_dpop_nonce", "authorization server requires nonce in dpop proof")
 }
 
 func (s *AS) handleIntrospect(w http.ResponseWriter, r *http.Request) {
@@ -205,11 +267,15 @@ func (s *AS) handleIntrospect(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"active": false})
 		return
 	}
+	tokenType := "Bearer"
+	if claims.Cnf != nil && claims.Cnf.JKT != "" {
+		tokenType = dpop.TokenType
+	}
 	out := map[string]any{
 		"active":     true,
 		"scope":      claims.Scope,
 		"client_id":  claims.ClientID,
-		"token_type": "Bearer",
+		"token_type": tokenType,
 		"exp":        claims.ExpiresAt.Unix(),
 		"iat":        claims.IssuedAt.Unix(),
 		"nbf":        claims.NotBefore.Unix(),
@@ -220,6 +286,9 @@ func (s *AS) handleIntrospect(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(claims.Roles) > 0 {
 		out["roles"] = claims.Roles
+	}
+	if claims.Cnf != nil && claims.Cnf.JKT != "" {
+		out["cnf"] = map[string]string{"jkt": claims.Cnf.JKT}
 	}
 	writeJSON(w, http.StatusOK, out)
 }

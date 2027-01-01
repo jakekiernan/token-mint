@@ -16,9 +16,15 @@ const assertionLeeway = 30 * time.Second
 // AccessClaims is the RFC 9068 payload. sub is the client ID; there is no resource owner.
 type AccessClaims struct {
 	jwt.RegisteredClaims
-	ClientID string   `json:"client_id"`
-	Scope    string   `json:"scope"`
-	Roles    []string `json:"roles,omitempty"`
+	ClientID string        `json:"client_id"`
+	Scope    string        `json:"scope"`
+	Roles    []string      `json:"roles,omitempty"`
+	Cnf      *Confirmation `json:"cnf,omitempty"`
+}
+
+// Confirmation is the RFC 7800 cnf claim. jkt is the RFC 7638 thumbprint of the DPoP key.
+type Confirmation struct {
+	JKT string `json:"jkt"`
 }
 
 func signAccessToken(key *keys.Key, claims AccessClaims) (string, error) {

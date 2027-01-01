@@ -58,10 +58,11 @@ func setup(t *testing.T) *env {
 			Clients: []config.Client{
 				{ID: "orders-reader", TokenEndpointAuthMethod: config.AuthBasic, ClientSecret: "orders-reader-secret"},
 				{ID: "orders-writer", TokenEndpointAuthMethod: config.AuthPost, ClientSecret: "orders-writer-secret"},
+				{ID: "orders-dpop", TokenEndpointAuthMethod: config.AuthBasic, ClientSecret: "orders-dpop-secret", DPoPBoundAccessTokens: true},
 				{ID: "orders-svc", TokenEndpointAuthMethod: config.AuthPrivateKeyJWT, AssertionAlg: config.AlgES256, PublicKeyPEM: string(pemBytes)},
 			},
 			Policies: []config.Policy{
-				{Name: "readers", Priority: 1, Clients: []string{"orders-reader"}, Rules: []config.Rule{{GrantTypes: []string{config.GrantClientCreds}, Scopes: []string{"orders:read"}}}},
+				{Name: "readers", Priority: 1, Clients: []string{"orders-reader", "orders-dpop"}, Rules: []config.Rule{{GrantTypes: []string{config.GrantClientCreds}, Scopes: []string{"orders:read"}}}},
 				{Name: "writers", Priority: 1, Clients: []string{"orders-writer", "orders-svc"}, Rules: []config.Rule{{GrantTypes: []string{config.GrantClientCreds}, Scopes: []string{"orders:read", "orders:write"}}}},
 			},
 		}},
