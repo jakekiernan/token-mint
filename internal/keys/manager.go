@@ -163,6 +163,10 @@ func (m *Manager) JWKS() ([]byte, error) {
 
 func (m *Manager) loadOrCreate() error {
 	path := m.statePath()
+	info, statErr := os.Stat(path)
+	if statErr == nil && info.Mode().Perm()&0o077 != 0 {
+		return fmt.Errorf("refusing to load %s: permissions %o are too open", path, info.Mode().Perm())
+	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		if !os.IsNotExist(err) {
@@ -193,7 +197,11 @@ func (m *Manager) loadOrCreate() error {
 	if m.active == nil {
 		return fmt.Errorf("active signing key %q missing", st.ActiveKID)
 	}
+	before := len(m.keys)
 	m.purgeLocked()
+	if len(m.keys) != before {
+		return m.persistLocked()
+	}
 	return nil
 }
 
@@ -317,7 +325,7 @@ func thumbprint(pub crypto.PublicKey, alg string) (string, error) {
 	}
 	sum := sha256.Sum256(canonical)
 	_ = alg
-	return base64.RawURLEncoding.EncodeToString(sum[:16]), nil
+	return base64.RawURLEncoding.EncodeToString(sum[:]), nil
 }
 
 // ParsePublicPEM loads an ECDSA or RSA public key from PEM.

@@ -90,7 +90,12 @@ func New(cfg Config) (*Verifier, error) {
 	}
 	client := cfg.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: 5 * time.Second}
+		client = &http.Client{
+			Timeout: 5 * time.Second,
+			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
@@ -133,8 +138,11 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (*Claims, error) {
 	if !tok.Valid {
 		return nil, fmt.Errorf("invalid token")
 	}
-	if payload.ClientID == "" || payload.ID == "" || payload.Subject == "" {
+	if payload.ClientID == "" || payload.ID == "" || payload.Subject == "" || payload.IssuedAt == nil {
 		return nil, fmt.Errorf("missing required claims")
+	}
+	if payload.Subject != payload.ClientID {
+		return nil, fmt.Errorf("sub must equal client_id")
 	}
 	out := &Claims{
 		Issuer:   payload.Issuer,
@@ -157,11 +165,24 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (*Claims, error) {
 	return out, nil
 }
 
+const (
+	jwksTTL        = 5 * time.Minute
+	jwksMinRefresh = 5 * time.Second
+)
+
 func (v *Verifier) key(ctx context.Context, kid string) (cachedKey, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if k, ok := v.keys[kid]; ok {
+	now := v.cfg.Now()
+	fresh := !v.fetched.IsZero() && now.Sub(v.fetched) < jwksTTL
+	if k, ok := v.keys[kid]; ok && fresh {
 		return k, nil
+	}
+	if !v.fetched.IsZero() && now.Sub(v.fetched) < jwksMinRefresh {
+		if k, ok := v.keys[kid]; ok {
+			return k, nil
+		}
+		return cachedKey{}, fmt.Errorf("unknown kid")
 	}
 	if err := v.refreshLocked(ctx); err != nil {
 		return cachedKey{}, err
@@ -253,7 +274,11 @@ func jwkPublic(jwk map[string]any, alg string) (crypto.PublicKey, error) {
 		for _, b := range e {
 			exp = exp<<8 + int(b)
 		}
-		return &rsa.PublicKey{N: new(big.Int).SetBytes(n), E: exp}, nil
+		pub := &rsa.PublicKey{N: new(big.Int).SetBytes(n), E: exp}
+		if pub.N.BitLen() < 2048 || pub.E < 3 {
+			return nil, fmt.Errorf("rsa key too weak")
+		}
+		return pub, nil
 	default:
 		return nil, fmt.Errorf("unsupported jwk")
 	}

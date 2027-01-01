@@ -106,6 +106,25 @@ func TestRequireScopes(t *testing.T) {
 	}
 }
 
+func TestMiddlewareRejectsMissingBearer(t *testing.T) {
+	v, err := verify.New(verify.Config{
+		Issuer:   "http://mint.test/oauth2/default",
+		Audience: "api://orders",
+		JWKSURL:  "http://127.0.0.1:1/keys",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := v.Middleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Fatal("handler should not run")
+	}))
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/v1/orders", nil))
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("status=%d", rr.Code)
+	}
+}
+
 func TestRejectRemoteHTTPJWKS(t *testing.T) {
 	_, err := verify.New(verify.Config{
 		Issuer:   "https://mint.example/oauth2/default",

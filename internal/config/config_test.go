@@ -19,6 +19,34 @@ func TestLoadDemoConfig(t *testing.T) {
 	}
 }
 
+func TestValidateRejectsRemoteAdminAndFastHash(t *testing.T) {
+	cfg := &Config{
+		Listen:      "0.0.0.0:8080",
+		AdminListen: "127.0.0.1:9090",
+		FastHash:    true,
+		Servers: []Server{{
+			ID:       "default",
+			Issuer:   "http://127.0.0.1:8080/oauth2/default",
+			Audience: "api://orders",
+			Scopes:   []Scope{{Name: "orders:read"}},
+			Clients:  []Client{{ID: "c1", ClientSecret: "x"}},
+			Policies: []Policy{{
+				Name:    "p",
+				Clients: []string{"c1"},
+				Rules:   []Rule{{GrantTypes: []string{GrantClientCreds}, Scopes: []string{"orders:read"}}},
+			}},
+		}},
+	}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected fast_hash on non-loopback listen to fail")
+	}
+	cfg.FastHash = false
+	cfg.AdminListen = "0.0.0.0:9090"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected remote admin listen to fail")
+	}
+}
+
 func TestValidateRejectsHMACAlg(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "bad.yaml")

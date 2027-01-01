@@ -69,7 +69,7 @@ func Evaluate(server *config.Server, clientID, grantType, requested string) Deci
 
 func matchingPolicies(server *config.Server, clientID string) []config.Policy {
 	var out []config.Policy
-	for _, p := range server.Policies {
+	for _, p := range server.PolicySnapshot() {
 		if assigned(p.Clients, clientID) {
 			out = append(out, p)
 		}

@@ -63,8 +63,11 @@ func parseAccessToken(raw string, lookup func(kid string) *keys.Key, issuer, aud
 	if !tok.Valid {
 		return nil, fmt.Errorf("invalid token")
 	}
-	if claims.ClientID == "" || claims.ID == "" || claims.Subject == "" {
+	if claims.ClientID == "" || claims.ID == "" || claims.Subject == "" || claims.IssuedAt == nil {
 		return nil, fmt.Errorf("missing required claims")
+	}
+	if claims.Subject != claims.ClientID {
+		return nil, fmt.Errorf("sub must equal client_id")
 	}
 	return claims, nil
 }

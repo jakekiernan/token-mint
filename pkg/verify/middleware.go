@@ -19,12 +19,12 @@ func (v *Verifier) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, ok := bearer(r.Header.Get("Authorization"))
 		if !ok {
-			unauthorized(w, "missing bearer token")
+			unauthorized(w)
 			return
 		}
 		claims, err := v.Verify(r.Context(), raw)
 		if err != nil {
-			unauthorized(w, "invalid token")
+			unauthorized(w)
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, claims)))
@@ -38,7 +38,9 @@ func (v *Verifier) RequireScopes(scopes ...string) func(http.Handler) http.Handl
 			claims, _ := ClaimsFromContext(r.Context())
 			if !HasAll(claims, scopes...) {
 				w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_scope"`)
-				http.Error(w, `{"error":"insufficient_scope"}`, http.StatusForbidden)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"error":"insufficient_scope"}`))
 				return
 			}
 			next.ServeHTTP(w, r)
@@ -55,7 +57,9 @@ func bearer(h string) (string, bool) {
 	return tok, tok != ""
 }
 
-func unauthorized(w http.ResponseWriter, desc string) {
-	w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token", error_description="`+desc+`"`)
-	http.Error(w, `{"error":"invalid_token"}`, http.StatusUnauthorized)
+func unauthorized(w http.ResponseWriter) {
+	w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusUnauthorized)
+	_, _ = w.Write([]byte(`{"error":"invalid_token"}`))
 }

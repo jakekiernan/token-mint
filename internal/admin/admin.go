@@ -2,10 +2,13 @@ package admin
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -17,13 +20,19 @@ import (
 // API is a localhost administration surface.
 type API struct {
 	mu         sync.Mutex
-	token      string
+	tokenHash  [32]byte
 	servers    map[string]*oauth.AS
 	hashParams secret.Params
+	dataDir    string
 }
 
-func New(token string, servers map[string]*oauth.AS, hashParams secret.Params) *API {
-	return &API{token: token, servers: servers, hashParams: hashParams}
+func New(token string, servers map[string]*oauth.AS, hashParams secret.Params, dataDir string) *API {
+	return &API{
+		tokenHash:  sha256.Sum256([]byte(token)),
+		servers:    servers,
+		hashParams: hashParams,
+		dataDir:    dataDir,
+	}
 }
 
 func (a *API) Handler() http.Handler {
@@ -38,13 +47,26 @@ func (a *API) Handler() http.Handler {
 
 func (a *API) auth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if subtle.ConstantTimeCompare([]byte(got), []byte(a.token)) != 1 {
-			http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+		h := r.Header.Get("Authorization")
+		const prefix = "Bearer "
+		if !strings.HasPrefix(h, prefix) {
+			unauthorized(w)
+			return
+		}
+		got := sha256.Sum256([]byte(strings.TrimPrefix(h, prefix)))
+		if subtle.ConstantTimeCompare(got[:], a.tokenHash[:]) != 1 {
+			unauthorized(w)
 			return
 		}
 		next(w, r)
 	}
+}
+
+func unauthorized(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusUnauthorized)
+	_, _ = w.Write([]byte(`{"error":"unauthorized"}`))
 }
 
 func (a *API) listServers(w http.ResponseWriter, _ *http.Request) {
@@ -107,7 +129,7 @@ func (a *API) listClients(w http.ResponseWriter, r *http.Request) {
 		Method string `json:"token_endpoint_auth_method"`
 	}
 	var out []item
-	for _, c := range as.Server().Clients {
+	for _, c := range as.Server().ClientSnapshot() {
 		out = append(out, item{ID: c.ID, Method: c.TokenEndpointAuthMethod})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"clients": out})
@@ -122,12 +144,13 @@ func (a *API) createClient(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ID     string `json:"id"`
 		Method string `json:"token_endpoint_auth_method"`
+		Policy string `json:"policy"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
 		http.Error(w, `{"error":"invalid_request"}`, http.StatusBadRequest)
 		return
 	}
-	if req.ID == "" {
+	if req.ID == "" || req.Policy == "" {
 		http.Error(w, `{"error":"invalid_request"}`, http.StatusBadRequest)
 		return
 	}
@@ -141,10 +164,6 @@ func (a *API) createClient(w http.ResponseWriter, r *http.Request) {
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if as.Server().ClientByID(req.ID) != nil {
-		http.Error(w, `{"error":"client_exists"}`, http.StatusConflict)
-		return
-	}
 	plain, err := randomSecret()
 	if err != nil {
 		http.Error(w, `{"error":"server_error"}`, http.StatusInternalServerError)
@@ -155,14 +174,27 @@ func (a *API) createClient(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"server_error"}`, http.StatusInternalServerError)
 		return
 	}
-	as.Server().Clients = append(as.Server().Clients, config.Client{
+	client := config.Client{
 		ID:                      req.ID,
 		TokenEndpointAuthMethod: req.Method,
 		ClientSecretHash:        hash,
-	})
+	}
+	if err := as.Server().AddClient(client, req.Policy); err != nil {
+		status := http.StatusBadRequest
+		if err.Error() == "client exists" {
+			status = http.StatusConflict
+		}
+		http.Error(w, `{"error":"`+err.Error()+`"}`, status)
+		return
+	}
+	if err := persistRuntimeClients(a.dataDir, as.Server()); err != nil {
+		http.Error(w, `{"error":"persist_failed"}`, http.StatusInternalServerError)
+		return
+	}
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"id":                         req.ID,
 		"token_endpoint_auth_method": req.Method,
+		"policy":                     req.Policy,
 		"client_secret":              plain,
 	})
 }
@@ -186,4 +218,53 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+type runtimeState struct {
+	Clients  []config.Client `json:"clients"`
+	Policies []config.Policy `json:"policies"`
+}
+
+func persistRuntimeClients(dataDir string, server *config.Server) error {
+	if dataDir == "" {
+		return nil
+	}
+	dir := filepath.Join(dataDir, "servers", server.ID)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	st := runtimeState{Clients: server.ClientSnapshot(), Policies: server.PolicySnapshot()}
+	raw, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(dir, "runtime.json")
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// LoadRuntime overlays persisted admin-created clients and policy assignments.
+func LoadRuntime(dataDir string, server *config.Server) error {
+	path := filepath.Join(dataDir, "servers", server.ID, "runtime.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	var st runtimeState
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return err
+	}
+	if len(st.Clients) > 0 {
+		server.Clients = st.Clients
+	}
+	if len(st.Policies) > 0 {
+		server.Policies = st.Policies
+	}
+	return nil
 }

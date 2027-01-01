@@ -183,6 +183,35 @@ func TestExpiredTokenRejected(t *testing.T) {
 	}
 }
 
+func TestTokenRequiresFormContentType(t *testing.T) {
+	e := setup(t)
+	req, _ := http.NewRequest(http.MethodPost, e.mint.URL+"/oauth2/default/v1/token", strings.NewReader("grant_type=client_credentials"))
+	req.SetBasicAuth("orders-reader", "orders-reader-secret")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status=%d", resp.StatusCode)
+	}
+}
+
+func TestIntrospectRequiresToken(t *testing.T) {
+	e := setup(t)
+	req, _ := http.NewRequest(http.MethodPost, e.mint.URL+"/oauth2/default/v1/introspect", strings.NewReader(""))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.SetBasicAuth("orders-reader", "orders-reader-secret")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status=%d", resp.StatusCode)
+	}
+}
+
 func TestMetadataAndJWKS(t *testing.T) {
 	e := setup(t)
 	resp, err := http.Get(e.mint.URL + "/.well-known/oauth-authorization-server")
