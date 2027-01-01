@@ -1,0 +1,81 @@
+# Synthetic local demo configuration. Secrets here are not production credentials.
+listen: "127.0.0.1:8080"
+admin_listen: "127.0.0.1:9090"
+data_dir: "./data"
+public_url: "http://127.0.0.1:8080"
+fast_hash: true
+
+authorization_servers:
+  - id: default
+    issuer: "http://127.0.0.1:8080/oauth2/default"
+    audience: "api://orders"
+    signing_alg: ES256
+    access_token_ttl: 5m
+    scopes:
+      - name: orders:read
+        description: Read orders
+      - name: orders:write
+        description: Create orders
+      - name: orders:admin
+        description: Read order statistics
+    clients:
+      - id: orders-reader
+        token_endpoint_auth_method: client_secret_basic
+        client_secret: orders-reader-secret
+      - id: orders-writer
+        token_endpoint_auth_method: client_secret_post
+        client_secret: orders-writer-secret
+      - id: orders-unassigned
+        token_endpoint_auth_method: client_secret_basic
+        client_secret: orders-unassigned-secret
+      - id: orders-svc
+        token_endpoint_auth_method: private_key_jwt
+        assertion_alg: ES256
+        public_key_pem: |
+          -----BEGIN PUBLIC KEY-----
+          MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmkZIsQg7+gzZCTW6Hx9xNYCfLXbi
+          IEjE+PFrCsyA6MLnNBOnfY3ZMiDRaWKEPa+59azkKe2qS6oHPFdlrB8caQ==
+          -----END PUBLIC KEY-----
+    policies:
+      - name: readers
+        priority: 1
+        clients: [orders-reader]
+        rules:
+          - name: read
+            grant_types: [client_credentials]
+            scopes: [orders:read]
+      - name: writers
+        priority: 1
+        clients: [orders-writer]
+        rules:
+          - name: write
+            grant_types: [client_credentials]
+            scopes: [orders:read, orders:write]
+      - name: service
+        priority: 1
+        clients: [orders-svc]
+        rules:
+          - name: admin
+            grant_types: [client_credentials]
+            scopes: [orders:read, orders:write, orders:admin]
+
+  - id: inventory
+    issuer: "http://127.0.0.1:8080/oauth2/inventory"
+    audience: "api://inventory"
+    signing_alg: ES256
+    access_token_ttl: 5m
+    scopes:
+      - name: inventory:read
+        description: Read inventory
+    clients:
+      - id: inventory-reader
+        token_endpoint_auth_method: client_secret_basic
+        client_secret: inventory-reader-secret
+    policies:
+      - name: inventory-clients
+        priority: 1
+        clients: [inventory-reader]
+        rules:
+          - name: read
+            grant_types: [client_credentials]
+            scopes: [inventory:read]

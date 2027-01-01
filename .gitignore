@@ -9,3 +9,4 @@
 .vscode/
 *.pem
 !testdata/**/*.pem
+!configs/**/*.pem
