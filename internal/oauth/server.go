@@ -194,7 +194,7 @@ func (s *AS) handleIntrospect(w http.ResponseWriter, r *http.Request) {
 	}
 	raw := form.Get("token")
 	if raw == "" {
-		writeJSON(w, http.StatusOK, map[string]any{"active": false})
+		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "token is required")
 		return
 	}
 	claims, err := parseAccessToken(raw, s.lookup, s.server.Issuer, s.server.Audience, s.clock.Now(), s.skew)
@@ -233,8 +233,11 @@ func (s *AS) handleRevoke(w http.ResponseWriter, r *http.Request) {
 	if raw != "" {
 		claims, err := parseAccessToken(raw, s.lookup, s.server.Issuer, s.server.Audience, s.clock.Now(), s.skew)
 		if err == nil && claims.ClientID == client.ID && claims.ExpiresAt != nil {
-			_ = s.revoked.Revoke(claims.ID, claims.ExpiresAt.Time)
-			s.log.Info("token revoked", "server", s.server.ID, "client_id", client.ID)
+			if revErr := s.revoked.Revoke(claims.ID, claims.ExpiresAt.Time); revErr != nil {
+				s.log.Error("revoke persist failed", "server", s.server.ID, "err", revErr)
+			} else {
+				s.log.Info("token revoked", "server", s.server.ID, "client_id", client.ID)
+			}
 		}
 	}
 	w.WriteHeader(http.StatusOK)
@@ -254,7 +257,7 @@ func claimsID(c *AccessClaims) string {
 func readForm(w http.ResponseWriter, r *http.Request) (url.Values, error) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
 	ct := r.Header.Get("Content-Type")
-	if ct != "" && !strings.HasPrefix(ct, "application/x-www-form-urlencoded") {
+	if !strings.HasPrefix(ct, "application/x-www-form-urlencoded") {
 		return nil, errors.New("unsupported content type")
 	}
 	if err := r.ParseForm(); err != nil {
@@ -273,6 +276,8 @@ func writeOAuthError(w http.ResponseWriter, status int, code, desc string) {
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(status)
 	enc := json.NewEncoder(w)
 	_ = enc.Encode(v)

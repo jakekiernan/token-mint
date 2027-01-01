@@ -5,10 +5,14 @@ import (
 	"log/slog"
 	"net/http"
 
+	"net"
+	"time"
+
 	"github.com/jakekiernan/token-mint/internal/admin"
 	"github.com/jakekiernan/token-mint/internal/clock"
 	"github.com/jakekiernan/token-mint/internal/config"
 	"github.com/jakekiernan/token-mint/internal/oauth"
+	"github.com/jakekiernan/token-mint/internal/ratelimit"
 	"github.com/jakekiernan/token-mint/internal/secret"
 )
 
@@ -46,6 +50,9 @@ func Build(cfg *config.Config, opt Options) (*Runtime, error) {
 		_, _ = w.Write([]byte(`{"status":"ok"}`))
 	})
 	for i := range cfg.Servers {
+		if err := admin.LoadRuntime(cfg.DataDir, &cfg.Servers[i]); err != nil {
+			return nil, fmt.Errorf("server %s runtime state: %w", cfg.Servers[i].ID, err)
+		}
 		as, err := oauth.NewAS(&cfg.Servers[i], oauth.Options{
 			DataDir:    cfg.DataDir,
 			Clock:      opt.Clock,
@@ -69,13 +76,32 @@ func Build(cfg *config.Config, opt Options) (*Runtime, error) {
 	rt := &Runtime{
 		Config:     cfg,
 		Servers:    servers,
-		Public:     mux,
+		Public:     rateLimit(mux, ratelimit.New(60, time.Minute)),
 		HashParams: opt.HashParams,
 	}
 	if opt.AdminToken != "" {
-		rt.Admin = admin.New(opt.AdminToken, servers, opt.HashParams).Handler()
+		rt.Admin = admin.New(opt.AdminToken, servers, opt.HashParams, cfg.DataDir).Handler()
 	}
 	return rt, nil
+}
+
+func rateLimit(next http.Handler, lim *ratelimit.Limiter) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			host, _, err := net.SplitHostPort(r.RemoteAddr)
+			if err != nil {
+				host = r.RemoteAddr
+			}
+			if !lim.Allow(host) {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Retry-After", "60")
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = w.Write([]byte(`{"error":"temporarily_unavailable"}`))
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func hashClientSecrets(cfg *config.Config, p secret.Params) error {

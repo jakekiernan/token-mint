@@ -2,9 +2,11 @@ package config
 
 import (
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -51,15 +53,17 @@ func (d Duration) MarshalYAML() (any, error) {
 }
 
 type Config struct {
-	Listen      string   `yaml:"listen"`
-	AdminListen string   `yaml:"admin_listen"`
-	DataDir     string   `yaml:"data_dir"`
-	PublicURL   string   `yaml:"public_url"`
-	FastHash    bool     `yaml:"fast_hash"`
-	Servers     []Server `yaml:"authorization_servers"`
+	Listen           string   `yaml:"listen"`
+	AdminListen      string   `yaml:"admin_listen"`
+	DataDir          string   `yaml:"data_dir"`
+	PublicURL        string   `yaml:"public_url"`
+	FastHash         bool     `yaml:"fast_hash"`
+	AllowRemoteAdmin bool     `yaml:"allow_remote_admin"`
+	Servers          []Server `yaml:"authorization_servers"`
 }
 
 type Server struct {
+	mu             sync.RWMutex
 	ID             string   `yaml:"id"`
 	Issuer         string   `yaml:"issuer"`
 	Audience       string   `yaml:"audience"`
@@ -122,6 +126,12 @@ func (c *Config) Validate() error {
 	}
 	if c.DataDir == "" {
 		c.DataDir = "./data"
+	}
+	if c.FastHash && !IsLoopbackListen(c.Listen) {
+		return fmt.Errorf("fast_hash is allowed only when listen is loopback")
+	}
+	if !c.AllowRemoteAdmin && !IsLoopbackListen(c.AdminListen) {
+		return fmt.Errorf("admin_listen must be loopback unless allow_remote_admin is true")
 	}
 	if len(c.Servers) == 0 {
 		return fmt.Errorf("at least one authorization server is required")
@@ -263,6 +273,8 @@ func (c *Client) validate() error {
 }
 
 func (s *Server) ScopeNames() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	out := make([]string, 0, len(s.Scopes))
 	for _, sc := range s.Scopes {
 		out = append(out, sc.Name)
@@ -270,11 +282,78 @@ func (s *Server) ScopeNames() []string {
 	return out
 }
 
+// ClientByID returns a copy of the named client so callers never hold a pointer
+// into a slice that admin mutations may reallocate.
 func (s *Server) ClientByID(id string) *Client {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	for i := range s.Clients {
 		if s.Clients[i].ID == id {
-			return &s.Clients[i]
+			c := s.Clients[i]
+			return &c
 		}
 	}
 	return nil
+}
+
+func (s *Server) ClientSnapshot() []Client {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]Client, len(s.Clients))
+	copy(out, s.Clients)
+	return out
+}
+
+func (s *Server) PolicySnapshot() []Policy {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]Policy, len(s.Policies))
+	for i, p := range s.Policies {
+		out[i] = p
+		out[i].Clients = append([]string(nil), p.Clients...)
+		out[i].Rules = append([]Rule(nil), p.Rules...)
+		for j := range out[i].Rules {
+			out[i].Rules[j].GrantTypes = append([]string(nil), p.Rules[j].GrantTypes...)
+			out[i].Rules[j].Scopes = append([]string(nil), p.Rules[j].Scopes...)
+		}
+	}
+	return out
+}
+
+func (s *Server) AddClient(c Client, policyName string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.Clients {
+		if s.Clients[i].ID == c.ID {
+			return fmt.Errorf("client exists")
+		}
+	}
+	found := false
+	for i := range s.Policies {
+		if s.Policies[i].Name == policyName {
+			s.Policies[i].Clients = append(s.Policies[i].Clients, c.ID)
+			found = true
+			break
+		}
+	}
+	if !found {
+		return fmt.Errorf("unknown policy")
+	}
+	s.Clients = append(s.Clients, c)
+	return nil
+}
+
+func IsLoopbackListen(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }

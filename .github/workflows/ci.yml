@@ -18,9 +18,13 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Test
-        run: go test ./...
+        run: go test -race -coverprofile=coverage.out ./...
+      - name: Coverage
+        run: go tool cover -func=coverage.out
       - name: Vet
         run: go vet ./...
+      - name: Vulnerability check
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
       - name: Demo
         run: make demo
 
