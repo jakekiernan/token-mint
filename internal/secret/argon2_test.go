@@ -8,18 +8,18 @@ func TestHashVerify(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !Verify("orders-reader-secret", hash) {
-		t.Fatal("expected matching secret to verify")
+		t.Fatal("match")
 	}
 	if Verify("wrong-secret", hash) {
-		t.Fatal("expected wrong secret to fail")
+		t.Fatal("mismatch")
 	}
 	if Verify("orders-reader-secret", "not-a-hash") {
-		t.Fatal("malformed hash must fail closed")
+		t.Fatal("malformed")
 	}
 }
 
 func TestHashRejectsEmpty(t *testing.T) {
 	if _, err := Hash("", FastParams()); err == nil {
-		t.Fatal("expected error")
+		t.Fatal("empty")
 	}
 }

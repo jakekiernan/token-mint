@@ -10,7 +10,7 @@ import (
 	"github.com/jakekiernan/token-mint/internal/clock"
 )
 
-// RevocationList stores revoked token IDs until they expire.
+// RevocationList keeps jti values until the corresponding token exp.
 type RevocationList struct {
 	mu    sync.Mutex
 	path  string
@@ -77,7 +77,8 @@ func (r *RevocationList) purgeLocked() {
 	}
 }
 
-// ReplayCache remembers private_key_jwt assertion IDs.
+// ReplayCache rejects reused private_key_jwt jti values. It is in-memory;
+// a restart forgets entries, which is acceptable because assertions expire quickly.
 type ReplayCache struct {
 	mu    sync.Mutex
 	clock clock.Clock
@@ -91,7 +92,6 @@ func NewReplayCache(clk clock.Clock) *ReplayCache {
 	return &ReplayCache{clock: clk, items: map[string]time.Time{}}
 }
 
-// Remember returns false if the jti was already seen and is still live.
 func (c *ReplayCache) Remember(jti string, until time.Time) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()

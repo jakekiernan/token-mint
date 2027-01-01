@@ -9,7 +9,6 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -412,12 +411,4 @@ func truncate(b []byte) string {
 		return s[:240] + "..."
 	}
 	return s
-}
-
-func init() {
-	// Fail fast if loopback is unavailable; demo is offline-only.
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err == nil {
-		_ = ln.Close()
-	}
 }

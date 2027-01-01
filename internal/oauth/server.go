@@ -25,7 +25,7 @@ const maxBody = 64 << 10
 
 var errInvalidClient = errors.New("invalid_client")
 
-// AS is one authorization server instance.
+// AS is one authorization server: issuer, keys, revocation, and replay state.
 type AS struct {
 	server     *config.Server
 	keys       *keys.Manager
@@ -198,7 +198,7 @@ func (s *AS) handleIntrospect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	claims, err := parseAccessToken(raw, s.lookup, s.server.Issuer, s.server.Audience, s.clock.Now(), s.skew)
-	if err != nil || s.revoked.IsRevoked(claimsID(claims)) {
+	if err != nil || claims == nil || s.revoked.IsRevoked(claims.ID) {
 		writeJSON(w, http.StatusOK, map[string]any{"active": false})
 		return
 	}
@@ -247,15 +247,9 @@ func (s *AS) lookup(kid string) *keys.Key {
 	return s.keys.Lookup(kid)
 }
 
-func claimsID(c *AccessClaims) string {
-	if c == nil {
-		return ""
-	}
-	return c.ID
-}
-
 func readForm(w http.ResponseWriter, r *http.Request) (url.Values, error) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+	// RFC 6749 §4.4.2: token requests are application/x-www-form-urlencoded.
 	ct := r.Header.Get("Content-Type")
 	if !strings.HasPrefix(ct, "application/x-www-form-urlencoded") {
 		return nil, errors.New("unsupported content type")

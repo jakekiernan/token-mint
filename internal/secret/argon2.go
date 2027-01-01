@@ -17,24 +17,22 @@ const (
 	keyLen       = 32
 )
 
-// Params are Argon2id cost parameters.
 type Params struct {
 	Memory  uint32
 	Time    uint32
 	Threads uint8
 }
 
-// DefaultParams follows a conservative interactive profile.
 func DefaultParams() Params {
 	return Params{Memory: 19 * 1024, Time: 2, Threads: 1}
 }
 
-// FastParams is for tests and local demos where hashing cost would dominate.
+// FastParams is for tests and the loopback demo, where default Argon2 cost
+// would dominate request latency.
 func FastParams() Params {
 	return Params{Memory: 8 * 1024, Time: 1, Threads: 1}
 }
 
-// Hash returns an encoded Argon2id hash of password.
 func Hash(password string, p Params) (string, error) {
 	if password == "" {
 		return "", errors.New("empty secret")
@@ -51,8 +49,7 @@ func Hash(password string, p Params) (string, error) {
 	), nil
 }
 
-// Verify reports whether password matches encoded. The comparison is constant time
-// for a well-formed hash. A malformed hash returns false.
+// Verify fails closed on a malformed hash. Comparison is constant time.
 func Verify(password, encoded string) bool {
 	p, salt, want, err := parse(encoded)
 	if err != nil {
@@ -62,8 +59,8 @@ func Verify(password, encoded string) bool {
 	return subtle.ConstantTimeCompare(got, want) == 1
 }
 
-// DummyVerify performs a hash computation so unknown-client paths take similar time
-// to a real verification. The result is discarded.
+// DummyVerify burns the same Argon2 work as Verify so unknown client IDs
+// are harder to distinguish by timing.
 func DummyVerify(password string, p Params) {
 	salt := make([]byte, saltLen)
 	_, _ = rand.Read(salt)

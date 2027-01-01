@@ -7,7 +7,6 @@ import (
 	"github.com/jakekiernan/token-mint/internal/config"
 )
 
-// Decision is the result of evaluating access policies for a token request.
 type Decision struct {
 	Allowed bool
 	Scopes  []string
@@ -15,8 +14,9 @@ type Decision struct {
 	Code    string
 }
 
-// Evaluate applies Okta-style access policies for the client credentials grant.
-// requested is the raw scope parameter; empty means "grant the rule default".
+// Evaluate applies access policies for client_credentials.
+// An empty requested scope grants the first matching rule's scopes.
+// A requested scope outside that rule is invalid_scope; it is not dropped.
 func Evaluate(server *config.Server, clientID, grantType, requested string) Decision {
 	if grantType != config.GrantClientCreds {
 		return Decision{Code: "unsupported_grant_type", Reason: "grant_type must be client_credentials"}
@@ -27,10 +27,7 @@ func Evaluate(server *config.Server, clientID, grantType, requested string) Deci
 		return Decision{Code: "unauthorized_client", Reason: "client is not assigned to an access policy"}
 	}
 
-	want, err := parseScopes(requested)
-	if err != nil {
-		return Decision{Code: "invalid_scope", Reason: err.Error()}
-	}
+	want := parseScopes(requested)
 
 	catalog := map[string]struct{}{}
 	for _, name := range server.ScopeNames() {
@@ -89,10 +86,10 @@ func assigned(clients []string, clientID string) bool {
 	return false
 }
 
-func parseScopes(raw string) ([]string, error) {
+func parseScopes(raw string) []string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return nil, nil
+		return nil
 	}
 	parts := strings.Fields(raw)
 	seen := map[string]struct{}{}
@@ -104,7 +101,7 @@ func parseScopes(raw string) ([]string, error) {
 		seen[p] = struct{}{}
 		out = append(out, p)
 	}
-	return out, nil
+	return out
 }
 
 func contains(list []string, v string) bool {
@@ -142,20 +139,6 @@ func unique(in []string) []string {
 	return out
 }
 
-// JoinScopes formats scopes as a space-delimited claim value.
 func JoinScopes(scopes []string) string {
 	return strings.Join(scopes, " ")
-}
-
-// SplitScopes parses a space-delimited scope claim.
-func SplitScopes(scope string) []string {
-	if strings.TrimSpace(scope) == "" {
-		return nil
-	}
-	return strings.Fields(scope)
-}
-
-// HasAll reports whether granted contains every required scope.
-func HasAll(granted, required []string) bool {
-	return subset(required, granted)
 }

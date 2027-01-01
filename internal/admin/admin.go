@@ -17,7 +17,7 @@ import (
 	"github.com/jakekiernan/token-mint/internal/secret"
 )
 
-// API is a localhost administration surface.
+// API serves the loopback admin listener. Responses never include secret hashes or private keys.
 type API struct {
 	mu         sync.Mutex
 	tokenHash  [32]byte
@@ -246,7 +246,8 @@ func persistRuntimeClients(dataDir string, server *config.Server) error {
 	return os.Rename(tmp, path)
 }
 
-// LoadRuntime overlays persisted admin-created clients and policy assignments.
+// LoadRuntime replaces clients and policies from data_dir after the first admin write.
+// YAML remains the source of truth until that file exists.
 func LoadRuntime(dataDir string, server *config.Server) error {
 	path := filepath.Join(dataDir, "servers", server.ID, "runtime.json")
 	raw, err := os.ReadFile(path)

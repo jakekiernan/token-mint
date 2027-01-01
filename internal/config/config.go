@@ -25,7 +25,7 @@ const (
 	DefaultClockSkew  = 60 * time.Second
 )
 
-// Duration is a YAML-friendly time.Duration encoded as a Go duration string.
+// Duration unmarshals YAML values such as "5m".
 type Duration time.Duration
 
 func (d Duration) Duration() time.Duration { return time.Duration(d) }
@@ -282,8 +282,7 @@ func (s *Server) ScopeNames() []string {
 	return out
 }
 
-// ClientByID returns a copy of the named client so callers never hold a pointer
-// into a slice that admin mutations may reallocate.
+// ClientByID returns a copy. Admin registration can reallocate the client slice.
 func (s *Server) ClientByID(id string) *Client {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
